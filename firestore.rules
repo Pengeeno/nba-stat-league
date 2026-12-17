@@ -221,9 +221,25 @@ service cloud.firestore {
         && optNumber(data, 'seasonNumber');
     }
 
+    function isValidGameVideosMap(data) {
+      return !('gameVideos' in data)
+        || data.gameVideos == null
+        || (
+          data.gameVideos is map
+          && data.gameVideos.keys().hasOnly(['1', '2', '3', '4', '5', '6', '7'])
+          && (!('1' in data.gameVideos) || (data.gameVideos['1'] is string && data.gameVideos['1'].size() <= 300))
+          && (!('2' in data.gameVideos) || (data.gameVideos['2'] is string && data.gameVideos['2'].size() <= 300))
+          && (!('3' in data.gameVideos) || (data.gameVideos['3'] is string && data.gameVideos['3'].size() <= 300))
+          && (!('4' in data.gameVideos) || (data.gameVideos['4'] is string && data.gameVideos['4'].size() <= 300))
+          && (!('5' in data.gameVideos) || (data.gameVideos['5'] is string && data.gameVideos['5'].size() <= 300))
+          && (!('6' in data.gameVideos) || (data.gameVideos['6'] is string && data.gameVideos['6'].size() <= 300))
+          && (!('7' in data.gameVideos) || (data.gameVideos['7'] is string && data.gameVideos['7'].size() <= 300))
+        );
+    }
+
     function isValidPlayoffSeries(data) {
       return data.keys().hasAll(['id', 'seasonId', 'conference', 'round', 'roundName', 'status', 'bestOf'])
-        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'conference', 'round', 'roundName', 'matchupSlot', 'higherSeedTeamId', 'higherSeedRank', 'lowerSeedTeamId', 'lowerSeedRank', 'higherSeedWins', 'lowerSeedWins', 'winnerTeamId', 'status', 'bestOf'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'conference', 'round', 'roundName', 'matchupSlot', 'higherSeedTeamId', 'higherSeedRank', 'lowerSeedTeamId', 'lowerSeedRank', 'higherSeedWins', 'lowerSeedWins', 'winnerTeamId', 'status', 'bestOf', 'videoUrl', 'gameVideos'])
         && isValidId(data.id)
         && isValidId(data.seasonId)
         && optString(data, 'seasonLabel', 40)
@@ -239,12 +255,14 @@ service cloud.firestore {
         && optNumber(data, 'lowerSeedWins')
         && optString(data, 'winnerTeamId', 64)
         && data.status in ['scheduled', 'in_progress', 'completed']
-        && isNum(data.bestOf) && data.bestOf >= 1 && data.bestOf <= 7;
+        && isNum(data.bestOf) && data.bestOf >= 1 && data.bestOf <= 7
+        && optString(data, 'videoUrl', 300)
+        && isValidGameVideosMap(data);
     }
 
     function isValidGame(data) {
       return data.keys().hasAll(['id', 'seasonId', 'gameType', 'date', 'homeTeamId', 'awayTeamId', 'homeScore', 'awayScore', 'winnerTeamId'])
-        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'gameType', 'seriesId', 'gameNumber', 'date', 'homeTeamId', 'awayTeamId', 'homeScore', 'awayScore', 'winnerTeamId', 'overtimePeriods', 'notes'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'gameType', 'seriesId', 'gameNumber', 'date', 'homeTeamId', 'awayTeamId', 'homeScore', 'awayScore', 'winnerTeamId', 'overtimePeriods', 'notes', 'videoUrl'])
         && isValidId(data.id)
         && isValidId(data.seasonId)
         && optString(data, 'seasonLabel', 40)
@@ -258,7 +276,8 @@ service cloud.firestore {
         && isNum(data.awayScore) && data.awayScore >= 0 && data.awayScore <= 300
         && isValidId(data.winnerTeamId)
         && optNumber(data, 'overtimePeriods')
-        && optString(data, 'notes', 300);
+        && optString(data, 'notes', 300)
+        && optString(data, 'videoUrl', 300);
     }
 
     function isValidPlayerGameStat(data) {
@@ -322,6 +341,48 @@ service cloud.firestore {
         && optString(data, 'seriesScore', 16)
         && optString(data, 'finalsMvpPlayerId', 128)
         && optString(data, 'finalsMvpPlayerName', 120);
+    }
+
+    function isValidNbaCup(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'seasonLabel', 'status'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'seasonNumber', 'status', 'championTeamId', 'championTeamName', 'runnerUpTeamId', 'runnerUpTeamName', 'championshipScore', 'mvpPlayerId', 'mvpPlayerName', 'location', 'notes', 'videoUrl'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && data.seasonLabel is string && data.seasonLabel.size() >= 1 && data.seasonLabel.size() <= 40
+        && optNumber(data, 'seasonNumber')
+        && data.status in ['upcoming', 'in_progress', 'completed']
+        && optString(data, 'championTeamId', 64)
+        && optString(data, 'championTeamName', 80)
+        && optString(data, 'runnerUpTeamId', 64)
+        && optString(data, 'runnerUpTeamName', 80)
+        && optString(data, 'championshipScore', 24)
+        && optString(data, 'mvpPlayerId', 128)
+        && optString(data, 'mvpPlayerName', 120)
+        && optString(data, 'location', 80)
+        && optString(data, 'notes', 300)
+        && optString(data, 'videoUrl', 300);
+    }
+
+    function isValidNbaCupGame(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'stage', 'conference'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'stage', 'conference', 'groupName', 'matchupSlot', 'teamAId', 'teamARank', 'teamBId', 'teamBRank', 'scoreA', 'scoreB', 'winnerTeamId', 'date', 'notes', 'videoUrl'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && data.stage in ['group', 'quarterfinal', 'semifinal', 'championship']
+        && data.conference in ['East', 'West', 'Final']
+        && optString(data, 'groupName', 24)
+        && optNumber(data, 'matchupSlot')
+        && optString(data, 'teamAId', 64)
+        && optNumber(data, 'teamARank')
+        && optString(data, 'teamBId', 64)
+        && optNumber(data, 'teamBRank')
+        && (!('scoreA' in data) || data.scoreA == null || (isNum(data.scoreA) && data.scoreA >= 0 && data.scoreA <= 300))
+        && (!('scoreB' in data) || data.scoreB == null || (isNum(data.scoreB) && data.scoreB >= 0 && data.scoreB <= 300))
+        && optString(data, 'winnerTeamId', 64)
+        && optString(data, 'date', 32)
+        && optString(data, 'notes', 300)
+        && optString(data, 'videoUrl', 300);
     }
 
     function isValidAdminUser(data) {
@@ -464,6 +525,22 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(champId) && isValidChampionship(incoming()) && incoming().id == champId;
       allow update: if isAdmin() && isValidId(champId) && isValidChampionship(incoming()) && incoming().id == existing().id;
       allow delete: if isAdmin() && isValidId(champId);
+    }
+
+    match /nbaCups/{cupId} {
+      allow get: if isValidId(cupId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(cupId) && isValidNbaCup(incoming()) && incoming().id == cupId;
+      allow update: if isAdmin() && isValidId(cupId) && isValidNbaCup(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(cupId);
+    }
+
+    match /nbaCupGames/{gameId} {
+      allow get: if isValidId(gameId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(gameId) && isValidNbaCupGame(incoming()) && incoming().id == gameId;
+      allow update: if isAdmin() && isValidId(gameId) && isValidNbaCupGame(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(gameId);
     }
 
     match /mediaAssets/{assetId} {

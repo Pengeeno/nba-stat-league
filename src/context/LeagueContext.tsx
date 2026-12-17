@@ -10,6 +10,8 @@ import type {
   Championship,
   Game,
   MediaAsset,
+  NbaCup,
+  NbaCupGame,
   PageRoute,
   Player,
   PlayerGameStat,
@@ -60,6 +62,8 @@ const emptyDataset: LeagueDataset = {
   playerGameStats: [],
   transfers: [],
   championships: [],
+  nbaCups: [],
+  nbaCupGames: [],
   mediaAssets: [],
 };
 
@@ -210,6 +214,8 @@ export type {
   Championship,
   Game,
   MediaAsset,
+  NbaCup,
+  NbaCupGame,
   Player,
   PlayerGameStat,
   PlayerSeasonProfile,

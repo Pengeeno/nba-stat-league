@@ -230,32 +230,40 @@ export function applyHistoricalPlayoffsFallback(dataset: LeagueDataset): LeagueD
     const seasonLabel = matchedSeason?.label ?? spec.defaultSeasonLabel;
     const seasonNumber = matchedSeason?.seasonNumber ?? spec.seasonNumber;
 
-    // 1. Playoff Series fallback when Firestore has none yet for this season
-    const hasFirestoreSeriesForSeason = dataset.playoffSeries.some((s) => s.seasonId === seasonId);
-    if (!hasFirestoreSeriesForSeason) {
-      for (const s of spec.series) {
-        const high = ensureTeam(s.higherSeedCode);
-        const low = ensureTeam(s.lowerSeedCode);
-        const winner = ensureTeam(s.winnerCode);
-        playoffSeries.push({
-          id: makeSeriesId(seasonId, s),
-          seasonId,
-          seasonLabel,
-          conference: s.conference,
-          round: s.round,
-          roundName: s.roundName,
-          matchupSlot: s.matchupSlot,
-          higherSeedTeamId: high.id,
-          higherSeedRank: s.higherSeedRank,
-          lowerSeedTeamId: low.id,
-          lowerSeedRank: s.lowerSeedRank,
-          higherSeedWins: s.higherSeedWins,
-          lowerSeedWins: s.lowerSeedWins,
-          winnerTeamId: winner.id,
-          status: 'completed',
-          bestOf: s.bestOf,
-        });
-      }
+    // 1. Playoff Series fallback (merge missing slots individually so partial edits like videoUrl never drop sibling series)
+    for (const s of spec.series) {
+      const seriesId = makeSeriesId(seasonId, s);
+      const alreadyExists = dataset.playoffSeries.some(
+        (existing) =>
+          existing.id === seriesId ||
+          (existing.seasonId === seasonId &&
+            existing.conference === s.conference &&
+            existing.round === s.round &&
+            existing.matchupSlot === s.matchupSlot)
+      );
+      if (alreadyExists) continue;
+
+      const high = ensureTeam(s.higherSeedCode);
+      const low = ensureTeam(s.lowerSeedCode);
+      const winner = ensureTeam(s.winnerCode);
+      playoffSeries.push({
+        id: seriesId,
+        seasonId,
+        seasonLabel,
+        conference: s.conference,
+        round: s.round,
+        roundName: s.roundName,
+        matchupSlot: s.matchupSlot,
+        higherSeedTeamId: high.id,
+        higherSeedRank: s.higherSeedRank,
+        lowerSeedTeamId: low.id,
+        lowerSeedRank: s.lowerSeedRank,
+        higherSeedWins: s.higherSeedWins,
+        lowerSeedWins: s.lowerSeedWins,
+        winnerTeamId: winner.id,
+        status: 'completed',
+        bestOf: s.bestOf,
+      });
     }
 
     // 2. Championship enrichment / fallback (preserving existing Finals MVP)
@@ -417,12 +425,13 @@ export function buildHistoricalPlayoffBatchOps(dataset: LeagueDataset): BatchWri
       });
     }
 
-    // Write all 15 series for the season
+    // Write all 15 series for the season (preserving any existing videoUrl)
     for (const s of spec.series) {
       const high = ensureTeamOp(s.higherSeedCode);
       const low = ensureTeamOp(s.lowerSeedCode);
       const winner = ensureTeamOp(s.winnerCode);
       const seriesId = makeSeriesId(seasonId, s);
+      const existingSeries = dataset.playoffSeries.find((ps) => ps.id === seriesId);
       const payload: PlayoffSeries = {
         id: seriesId,
         seasonId,
@@ -440,6 +449,8 @@ export function buildHistoricalPlayoffBatchOps(dataset: LeagueDataset): BatchWri
         winnerTeamId: winner.id,
         status: 'completed',
         bestOf: s.bestOf,
+        videoUrl: existingSeries?.videoUrl ?? null,
+        gameVideos: existingSeries?.gameVideos ?? null,
       };
       ops.push({ collection: 'playoffSeries', id: seriesId, data: { ...payload } });
     }
@@ -460,11 +471,12 @@ export function buildHistoricalPlayoffBatchOps(dataset: LeagueDataset): BatchWri
     };
     ops.push({ collection: 'championships', id: seasonId, data: { ...champRecord } });
 
-    // Write Finals closeout game if provided
+    // Write Finals closeout game if provided (preserving any existing videoUrl)
     if (spec.closeoutGame) {
       const cg = spec.closeoutGame;
       const finalsSeries = spec.series.find((s) => s.conference === 'Finals' && s.round === 4);
       const finalsSeriesId = finalsSeries ? makeSeriesId(seasonId, finalsSeries) : null;
+      const existingGame = dataset.games.find((g) => g.id === cg.id);
       const home = ensureTeamOp(cg.homeCode);
       const away = ensureTeamOp(cg.awayCode);
       const winner = ensureTeamOp(cg.winnerCode);
@@ -483,6 +495,7 @@ export function buildHistoricalPlayoffBatchOps(dataset: LeagueDataset): BatchWri
         winnerTeamId: winner.id,
         overtimePeriods: 0,
         notes: cg.notes,
+        videoUrl: existingGame?.videoUrl ?? null,
       };
       ops.push({ collection: 'games', id: cg.id, data: { ...gameRecord } });
     }

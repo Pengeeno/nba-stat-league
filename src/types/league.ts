@@ -171,6 +171,8 @@ export interface PlayoffSeries {
   winnerTeamId?: string | null;
   status: 'scheduled' | 'in_progress' | 'completed';
   bestOf: number;
+  videoUrl?: string | null;
+  gameVideos?: Record<string, string> | null;
 }
 
 export interface Game {
@@ -188,6 +190,7 @@ export interface Game {
   winnerTeamId: string;
   overtimePeriods?: number | null;
   notes?: string | null;
+  videoUrl?: string | null;
 }
 
 export interface PlayerGameStat {
@@ -247,6 +250,46 @@ export interface Championship {
   finalsMvpPlayerName?: string | null;
 }
 
+export interface NbaCup {
+  id: string;
+  seasonId: string;
+  seasonLabel: string;
+  seasonNumber?: number | null;
+  status: 'upcoming' | 'in_progress' | 'completed';
+  championTeamId?: string | null;
+  championTeamName?: string | null;
+  runnerUpTeamId?: string | null;
+  runnerUpTeamName?: string | null;
+  championshipScore?: string | null;
+  mvpPlayerId?: string | null;
+  mvpPlayerName?: string | null;
+  location?: string | null;
+  notes?: string | null;
+  videoUrl?: string | null;
+}
+
+export type NbaCupStage = 'group' | 'quarterfinal' | 'semifinal' | 'championship';
+
+export interface NbaCupGame {
+  id: string;
+  seasonId: string;
+  seasonLabel?: string | null;
+  stage: NbaCupStage;
+  conference: 'East' | 'West' | 'Final';
+  groupName?: string | null;
+  matchupSlot?: number | null;
+  teamAId?: string | null;
+  teamARank?: number | null;
+  teamBId?: string | null;
+  teamBRank?: number | null;
+  scoreA?: number | null;
+  scoreB?: number | null;
+  winnerTeamId?: string | null;
+  date?: string | null;
+  notes?: string | null;
+  videoUrl?: string | null;
+}
+
 export interface MediaAsset {
   id: string;
   kind: 'player_portrait' | 'team_logo';
@@ -271,6 +314,7 @@ export type PageRoute =
   | { page: 'leaders' }
   | { page: 'awards' }
   | { page: 'playoffs' }
+  | { page: 'nbacup' }
   | { page: 'compare' }
   | { page: 'history' }
   | { page: 'admin' };

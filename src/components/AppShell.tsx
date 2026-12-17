@@ -6,6 +6,7 @@ import {
   GitCompare,
   Home,
   ListOrdered,
+  Medal,
   Menu,
   Search,
   Settings,
@@ -26,6 +27,7 @@ const NAV_ITEMS: { page: PageRoute['page']; label: string; icon: React.Component
   { page: 'leaders', label: 'Leaderboards', icon: BarChart3 },
   { page: 'awards', label: 'Awards', icon: Award },
   { page: 'playoffs', label: 'Playoffs', icon: Trophy },
+  { page: 'nbacup', label: 'NBA Cup', icon: Medal },
   { page: 'compare', label: 'Compare', icon: GitCompare },
   { page: 'history', label: 'History & Records', icon: BookOpen },
 ];
@@ -38,6 +40,7 @@ const PAGE_TITLES: Record<PageRoute['page'], string> = {
   leaders: 'Statistical Leaderboards',
   awards: 'Awards & Honors',
   playoffs: 'Playoffs & Bracket',
+  nbacup: 'NBA Cup',
   compare: 'Player Comparison',
   history: 'League History & Records',
   admin: 'Admin Dashboard',

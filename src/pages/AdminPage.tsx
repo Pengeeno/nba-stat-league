@@ -11,6 +11,7 @@ import {
   Trash2,
   Trophy,
   Upload,
+  Video,
 } from 'lucide-react';
 import { useLeague } from '../context/LeagueContext';
 import { parseLeagueWorkbook, type ParsedWorkbookPreview } from '../lib/excelImporter';
@@ -25,6 +26,7 @@ import {
 import { compressImageToDataUrl } from '../lib/mediaUpload';
 import { buildTeamFromImport, FRANCHISE_CATALOG, slugifyId } from '../data/franchises';
 import { parseOptionalNumber } from '../lib/formatters';
+import { parseYouTubeUrl } from '../lib/youtube';
 import { buildMergeTeamBatchOps, detectDuplicateTeamGroups } from '../lib/mergeDuplicateTeams';
 import {
   buildHistoricalPlayoffBatchOps,
@@ -67,6 +69,8 @@ export const AdminPage: React.FC = () => {
     playerGameStats,
     transfers,
     championships,
+    nbaCups,
+    nbaCupGames,
     mediaAssets,
     teamById,
     playerById,
@@ -162,10 +166,12 @@ export const AdminPage: React.FC = () => {
   const [sdStreak, setSdStreak] = useState('');
 
   // Playoff Series form
+  const [psEditId, setPsEditId] = useState('');
   const [psSeasonId, setPsSeasonId] = useState('');
   const [psConf, setPsConf] = useState<'East' | 'West' | 'Finals'>('East');
   const [psRound, setPsRound] = useState('1');
   const [psRoundName, setPsRoundName] = useState('First Round');
+  const [psMatchupSlot, setPsMatchupSlot] = useState<number | null>(null);
   const [psHighTeamId, setPsHighTeamId] = useState('');
   const [psHighRank, setPsHighRank] = useState('1');
   const [psLowTeamId, setPsLowTeamId] = useState('');
@@ -173,16 +179,21 @@ export const AdminPage: React.FC = () => {
   const [psHighWins, setPsHighWins] = useState('0');
   const [psLowWins, setPsLowWins] = useState('0');
   const [psBestOf, setPsBestOf] = useState('1');
+  const [psVideoUrl, setPsVideoUrl] = useState('');
 
   // Game form
+  const [gmEditId, setGmEditId] = useState('');
   const [gmSeasonId, setGmSeasonId] = useState('');
-  const [gmType, setGmType] = useState<'regular' | 'playoff'>('regular');
+  const [gmType, setGmType] = useState<'regular' | 'playoff'>('playoff');
   const [gmSeriesId, setGmSeriesId] = useState('');
+  const [gmGameNumber, setGmGameNumber] = useState('');
   const [gmDate, setGmDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [gmAwayTeamId, setGmAwayTeamId] = useState('');
   const [gmHomeTeamId, setGmHomeTeamId] = useState('');
   const [gmAwayScore, setGmAwayScore] = useState('');
   const [gmHomeScore, setGmHomeScore] = useState('');
+  const [gmNotes, setGmNotes] = useState('');
+  const [gmVideoUrl, setGmVideoUrl] = useState('');
 
   // Accolade form
   const [acSeasonId, setAcSeasonId] = useState('');
@@ -551,6 +562,8 @@ export const AdminPage: React.FC = () => {
     playerGameStats,
     transfers,
     championships,
+    nbaCups,
+    nbaCupGames,
     mediaAssets,
   };
 
@@ -728,17 +741,80 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleSelectSeriesToEdit = (seriesId: string) => {
+    setPsEditId(seriesId);
+    if (!seriesId) {
+      setPsMatchupSlot(null);
+      setPsVideoUrl('');
+      return;
+    }
+    const found = playoffSeries.find((ps) => ps.id === seriesId);
+    if (!found) return;
+    setPsSeasonId(found.seasonId);
+    setPsConf(found.conference);
+    setPsRound(String(found.round));
+    setPsRoundName(found.roundName);
+    setPsMatchupSlot(found.matchupSlot ?? null);
+    setPsHighTeamId(found.higherSeedTeamId || '');
+    setPsHighRank(found.higherSeedRank != null ? String(found.higherSeedRank) : '');
+    setPsLowTeamId(found.lowerSeedTeamId || '');
+    setPsLowRank(found.lowerSeedRank != null ? String(found.lowerSeedRank) : '');
+    setPsHighWins(String(found.higherSeedWins ?? 0));
+    setPsLowWins(String(found.lowerSeedWins ?? 0));
+    setPsBestOf(String(found.bestOf));
+    setPsVideoUrl(found.videoUrl || '');
+  };
+
+  const handleSelectGameToEdit = (gameId: string) => {
+    setGmEditId(gameId);
+    if (!gameId) {
+      setGmGameNumber('');
+      setGmNotes('');
+      setGmVideoUrl('');
+      setGmAwayScore('');
+      setGmHomeScore('');
+      return;
+    }
+    const found = games.find((g) => g.id === gameId);
+    if (!found) return;
+    setGmSeasonId(found.seasonId);
+    setGmType(found.gameType);
+    setGmSeriesId(found.seriesId || '');
+    setGmGameNumber(found.gameNumber != null ? String(found.gameNumber) : '');
+    setGmDate(found.date);
+    setGmAwayTeamId(found.awayTeamId);
+    setGmHomeTeamId(found.homeTeamId);
+    setGmAwayScore(String(found.awayScore));
+    setGmHomeScore(String(found.homeScore));
+    setGmNotes(found.notes || '');
+    setGmVideoUrl(found.videoUrl || '');
+  };
+
   const handleSavePlayoffSeries = async (e: React.FormEvent) => {
     e.preventDefault();
     const s = seasons.find((x) => x.id === psSeasonId);
     if (!s) return notify('err', 'Select a season.');
+    const rawVideo = psVideoUrl.trim();
+    let normalizedVideoUrl: string | null = null;
+    if (rawVideo) {
+      const parsed = parseYouTubeUrl(rawVideo);
+      if (!parsed) {
+        return notify(
+          'err',
+          'Enter a valid YouTube link (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...).'
+        );
+      }
+      normalizedVideoUrl = parsed.watchUrl;
+    }
     const bestOfNum = Math.min(7, Math.max(1, Number(psBestOf) || 7));
     const winsNeeded = Math.ceil(bestOfNum / 2);
     const hw = Number(psHighWins) || 0;
     const lw = Number(psLowWins) || 0;
     const winnerId = hw >= winsNeeded ? psHighTeamId : lw >= winsNeeded ? psLowTeamId : null;
     const status = winnerId ? 'completed' : hw > 0 || lw > 0 ? 'in_progress' : 'scheduled';
-    const id = `series-${s.id}-${psConf}-${psRound}-${psHighTeamId || 'tbd'}-${psLowTeamId || 'tbd'}`;
+    const existing = psEditId ? playoffSeries.find((ps) => ps.id === psEditId) : undefined;
+    const id =
+      psEditId || `series-${s.id}-${psConf}-${psRound}-${psHighTeamId || 'tbd'}-${psLowTeamId || 'tbd'}`;
     try {
       await saveDocument('playoffSeries', {
         id,
@@ -747,7 +823,7 @@ export const AdminPage: React.FC = () => {
         conference: psConf,
         round: Number(psRound) || 1,
         roundName: psRoundName,
-        matchupSlot: null,
+        matchupSlot: psMatchupSlot ?? existing?.matchupSlot ?? null,
         higherSeedTeamId: psHighTeamId || null,
         higherSeedRank: parseOptionalNumber(psHighRank),
         lowerSeedTeamId: psLowTeamId || null,
@@ -757,9 +833,12 @@ export const AdminPage: React.FC = () => {
         winnerTeamId: winnerId,
         status,
         bestOf: bestOfNum,
+        videoUrl: normalizedVideoUrl,
+        gameVideos: existing?.gameVideos ?? null,
       });
       await refreshData();
-      notify('ok', `Saved playoff series (${psRoundName}).`);
+      setPsVideoUrl(normalizedVideoUrl || '');
+      notify('ok', `Saved playoff series (${psRoundName})${normalizedVideoUrl ? ' with YouTube video' : ''}.`);
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save playoff series');
     }
@@ -772,15 +851,28 @@ export const AdminPage: React.FC = () => {
     const awayScore = Number(gmAwayScore);
     const homeScore = Number(gmHomeScore);
     if (!Number.isFinite(awayScore) || !Number.isFinite(homeScore)) return notify('err', 'Enter valid scores.');
+    const rawVideo = gmVideoUrl.trim();
+    let normalizedVideoUrl: string | null = null;
+    if (rawVideo) {
+      const parsed = parseYouTubeUrl(rawVideo);
+      if (!parsed) {
+        return notify(
+          'err',
+          'Enter a valid YouTube link for the game (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...).'
+        );
+      }
+      normalizedVideoUrl = parsed.watchUrl;
+    }
     const winnerTeamId = homeScore >= awayScore ? gmHomeTeamId : gmAwayTeamId;
+    const isEditing = Boolean(gmEditId);
     try {
       await saveDocument('games', {
-        id: `game-${Date.now()}`,
+        id: gmEditId || `game-${Date.now()}`,
         seasonId: s.id,
         seasonLabel: s.label,
         gameType: gmType,
         seriesId: gmType === 'playoff' && gmSeriesId ? gmSeriesId : null,
-        gameNumber: null,
+        gameNumber: parseOptionalNumber(gmGameNumber),
         date: gmDate,
         homeTeamId: gmHomeTeamId,
         awayTeamId: gmAwayTeamId,
@@ -788,12 +880,20 @@ export const AdminPage: React.FC = () => {
         awayScore,
         winnerTeamId,
         overtimePeriods: 0,
-        notes: null,
+        notes: gmNotes.trim() || null,
+        videoUrl: normalizedVideoUrl,
       });
       await refreshData();
-      setGmAwayScore('');
-      setGmHomeScore('');
-      notify('ok', 'Logged game result.');
+      if (!isEditing) {
+        setGmAwayScore('');
+        setGmHomeScore('');
+        setGmGameNumber('');
+        setGmNotes('');
+        setGmVideoUrl('');
+      } else {
+        setGmVideoUrl(normalizedVideoUrl || '');
+      }
+      notify('ok', isEditing ? 'Updated game result.' : 'Logged game result.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save game');
     }
@@ -861,6 +961,8 @@ export const AdminPage: React.FC = () => {
       playerGameStats,
       transfers,
       championships,
+      nbaCups,
+      nbaCupGames,
       mediaAssets,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -1708,8 +1810,36 @@ export const AdminPage: React.FC = () => {
           </div>
 
           <form onSubmit={handleSavePlayoffSeries} className="bg-[#12151C] border border-white/8 rounded-xl p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-white">Create / Update Playoff Series</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Create / Update Playoff Series</h3>
+              {psEditId && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectSeriesToEdit('')}
+                  className="text-[11px] text-slate-400 hover:text-white"
+                >
+                  Clear selection
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <select
+                value={psEditId}
+                onChange={(e) => handleSelectSeriesToEdit(e.target.value)}
+                className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white"
+              >
+                <option value="">Edit Existing Series (Optional — pick one to attach YouTube link)</option>
+                {playoffSeries.map((ps) => {
+                  const hi = ps.higherSeedTeamId ? teamById.get(ps.higherSeedTeamId)?.code || ps.higherSeedTeamId : 'TBD';
+                  const lo = ps.lowerSeedTeamId ? teamById.get(ps.lowerSeedTeamId)?.code || ps.lowerSeedTeamId : 'TBD';
+                  return (
+                    <option key={ps.id} value={ps.id}>
+                      {ps.seasonLabel || ps.seasonId} · {ps.conference} {ps.roundName} · {hi} vs {lo}
+                      {ps.videoUrl ? ' [Video]' : ''}
+                    </option>
+                  );
+                })}
+              </select>
               <select value={psSeasonId} onChange={(e) => setPsSeasonId(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
                 <option value="">Season</option>
                 {seasons.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
@@ -1756,30 +1886,98 @@ export const AdminPage: React.FC = () => {
               <input type="number" placeholder="Lower Seed #" value={psLowRank} onChange={(e) => setPsLowRank(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" />
               <input type="number" placeholder="High Seed Wins" value={psHighWins} onChange={(e) => setPsHighWins(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" />
               <input type="number" placeholder="Low Seed Wins" value={psLowWins} onChange={(e) => setPsLowWins(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" />
+              <div className="col-span-2 space-y-1">
+                <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-orange-400" />
+                  <span>YouTube Video URL (Series Highlights or Single-Game Link)</span>
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+                  value={psVideoUrl}
+                  onChange={(e) => setPsVideoUrl(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white"
+                />
+              </div>
             </div>
             <button type="submit" className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white">
-              Save Playoff Series
+              {psEditId ? 'Update Playoff Series' : 'Save Playoff Series'}
             </button>
           </form>
 
           <form onSubmit={handleSaveGame} className="bg-[#12151C] border border-white/8 rounded-xl p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-white">Log Individual Game Result</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Log / Update Individual Game</h3>
+              {gmEditId && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectGameToEdit('')}
+                  className="text-[11px] text-slate-400 hover:text-white"
+                >
+                  Clear selection
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <select
+                value={gmEditId}
+                onChange={(e) => handleSelectGameToEdit(e.target.value)}
+                className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white"
+              >
+                <option value="">Edit Existing Game (Optional — attach Game-by-Game YouTube video)</option>
+                {games.map((g) => {
+                  const away = teamById.get(g.awayTeamId)?.code || g.awayTeamId;
+                  const home = teamById.get(g.homeTeamId)?.code || g.homeTeamId;
+                  return (
+                    <option key={g.id} value={g.id}>
+                      {g.seasonLabel || g.seasonId} · {g.gameType === 'playoff' ? `Playoff G${g.gameNumber ?? '?'}` : 'Regular'} · {away} {g.awayScore}–{g.homeScore} {home}
+                      {g.videoUrl ? ' [Video]' : ''}
+                    </option>
+                  );
+                })}
+              </select>
               <select value={gmSeasonId} onChange={(e) => setGmSeasonId(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
                 <option value="">Season</option>
                 {seasons.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
               </select>
               <select value={gmType} onChange={(e) => setGmType(e.target.value as 'regular' | 'playoff')} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white">
-                <option value="regular">Regular Season</option>
                 <option value="playoff">Playoff Game</option>
+                <option value="regular">Regular Season</option>
               </select>
               {gmType === 'playoff' && (
-                <select value={gmSeriesId} onChange={(e) => setGmSeriesId(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white">
-                  <option value="">Link to Playoff Series (Optional)</option>
-                  {playoffSeries.map((ps) => <option key={ps.id} value={ps.id}>{ps.seasonLabel} · {ps.roundName}</option>)}
-                </select>
+                <>
+                  <select value={gmSeriesId} onChange={(e) => setGmSeriesId(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white">
+                    <option value="">Link to Playoff Series (Optional)</option>
+                    {playoffSeries
+                      .filter((ps) => !gmSeasonId || ps.seasonId === gmSeasonId)
+                      .map((ps) => {
+                        const hi = ps.higherSeedTeamId ? teamById.get(ps.higherSeedTeamId)?.code || ps.higherSeedTeamId : 'TBD';
+                        const lo = ps.lowerSeedTeamId ? teamById.get(ps.lowerSeedTeamId)?.code || ps.lowerSeedTeamId : 'TBD';
+                        return (
+                          <option key={ps.id} value={ps.id}>
+                            {ps.seasonLabel} · {ps.conference} {ps.roundName} · {hi} vs {lo}
+                          </option>
+                        );
+                      })}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    max="7"
+                    placeholder="Game # (e.g. 6)"
+                    value={gmGameNumber}
+                    onChange={(e) => setGmGameNumber(e.target.value)}
+                    className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white"
+                  />
+                </>
               )}
-              <input type="date" value={gmDate} onChange={(e) => setGmDate(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required />
+              <input
+                type="date"
+                value={gmDate}
+                onChange={(e) => setGmDate(e.target.value)}
+                className={`${gmType === 'playoff' ? '' : 'col-span-2'} px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white`}
+                required
+              />
               <select value={gmAwayTeamId} onChange={(e) => setGmAwayTeamId(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
                 <option value="">Away Team</option>
                 {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -1790,9 +1988,29 @@ export const AdminPage: React.FC = () => {
                 {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
               <input type="number" placeholder="Home Score" value={gmHomeScore} onChange={(e) => setGmHomeScore(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required />
+              <input
+                type="text"
+                placeholder="Notes (e.g. Finals Game 6 Closeout)"
+                value={gmNotes}
+                onChange={(e) => setGmNotes(e.target.value)}
+                className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white"
+              />
+              <div className="col-span-2 space-y-1">
+                <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-orange-400" />
+                  <span>YouTube Video URL (Optional)</span>
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+                  value={gmVideoUrl}
+                  onChange={(e) => setGmVideoUrl(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white"
+                />
+              </div>
             </div>
             <button type="submit" className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white">
-              Log Game
+              {gmEditId ? 'Update Game' : 'Log Game'}
             </button>
           </form>
         </div>

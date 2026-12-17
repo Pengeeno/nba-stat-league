@@ -10,6 +10,7 @@ import { StandingsPage } from './pages/StandingsPage';
 import { LeadersPage } from './pages/LeadersPage';
 import { AwardsPage } from './pages/AwardsPage';
 import { PlayoffsPage } from './pages/PlayoffsPage';
+import { NbaCupPage } from './pages/NbaCupPage';
 import { ComparePage } from './pages/ComparePage';
 import { HistoryPage } from './pages/HistoryPage';
 import { AdminPage } from './pages/AdminPage';
@@ -56,6 +57,8 @@ function LeagueRouter() {
       return <AwardsPage />;
     case 'playoffs':
       return <PlayoffsPage />;
+    case 'nbacup':
+      return <NbaCupPage />;
     case 'compare':
       return <ComparePage />;
     case 'history':

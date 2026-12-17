@@ -16,6 +16,8 @@ import type {
   Game,
   ImportLog,
   MediaAsset,
+  NbaCup,
+  NbaCupGame,
   Player,
   PlayerGameStat,
   PlayerSeasonProfile,
@@ -42,6 +44,8 @@ export interface LeagueDataset {
   playerGameStats: PlayerGameStat[];
   transfers: Transfer[];
   championships: Championship[];
+  nbaCups: NbaCup[];
+  nbaCupGames: NbaCupGame[];
   mediaAssets: MediaAsset[];
 }
 
@@ -71,6 +75,8 @@ export async function loadLeagueDataset(): Promise<LeagueDataset> {
     playerGameStats,
     transfers,
     championships,
+    nbaCups,
+    nbaCupGames,
     mediaAssets,
   ] = await Promise.all([
     fetchCollection<Season>('seasons', 100),
@@ -87,6 +93,8 @@ export async function loadLeagueDataset(): Promise<LeagueDataset> {
     fetchCollection<PlayerGameStat>('playerGameStats', 5000),
     fetchCollection<Transfer>('transfers', 1000),
     fetchCollection<Championship>('championships', 100),
+    fetchCollection<NbaCup>('nbaCups', 100),
+    fetchCollection<NbaCupGame>('nbaCupGames', 1000),
     fetchCollection<MediaAsset>('mediaAssets', 500),
   ]);
 
@@ -105,6 +113,8 @@ export async function loadLeagueDataset(): Promise<LeagueDataset> {
     playerGameStats,
     transfers: [...transfers].sort((a, b) => b.date.localeCompare(a.date)),
     championships: [...championships].sort((a, b) => (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0)),
+    nbaCups: [...nbaCups].sort((a, b) => (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0)),
+    nbaCupGames,
     mediaAssets,
   };
 }
