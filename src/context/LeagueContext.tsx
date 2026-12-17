@@ -1,0 +1,222 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { auth, googleProvider, PRIMARY_ADMIN_EMAIL } from '../lib/firebase';
+import { loadLeagueDataset, type LeagueDataset } from '../lib/firestoreService';
+import { applyHistoricalPlayoffsFallback } from '../data/historicalPlayoffs';
+import { applyStandings2026Fallback } from '../data/standings2026_27';
+import type {
+  Accolade,
+  CareerAverage,
+  Championship,
+  Game,
+  MediaAsset,
+  PageRoute,
+  Player,
+  PlayerGameStat,
+  PlayerSeasonProfile,
+  PlayoffSeries,
+  Season,
+  SeasonStat,
+  Team,
+  TeamStanding,
+  Transfer,
+} from '../types/league';
+
+interface LeagueContextValue extends LeagueDataset {
+  loading: boolean;
+  error: string | null;
+  authReady: boolean;
+  user: User | null;
+  isAdmin: boolean;
+  route: PageRoute;
+  selectedSeasonId: string;
+  searchOpen: boolean;
+  setSearchOpen: (open: boolean) => void;
+  setSelectedSeasonId: (seasonId: string) => void;
+  navigate: (route: PageRoute) => void;
+  refreshData: () => Promise<void>;
+  signInAdmin: () => Promise<void>;
+  signOutAdmin: () => Promise<void>;
+  teamById: Map<string, Team>;
+  playerById: Map<string, Player>;
+  seasonById: Map<string, Season>;
+  mediaByEntityId: Map<string, MediaAsset>;
+  currentSeason: Season | null;
+  firestoreDataset: LeagueDataset;
+}
+
+const emptyDataset: LeagueDataset = {
+  seasons: [],
+  teams: [],
+  players: [],
+  playerSeasonProfiles: [],
+  seasonStats: [],
+  playoffStats: [],
+  careerAverages: [],
+  standings: [],
+  accolades: [],
+  playoffSeries: [],
+  games: [],
+  playerGameStats: [],
+  transfers: [],
+  championships: [],
+  mediaAssets: [],
+};
+
+const LeagueContext = createContext<LeagueContextValue | null>(null);
+
+export function LeagueProvider({ children }: { children: React.ReactNode }) {
+  const [rawDataset, setRawDataset] = useState<LeagueDataset>(emptyDataset);
+  const dataset = useMemo(
+    () => applyStandings2026Fallback(applyHistoricalPlayoffsFallback(rawDataset)),
+    [rawDataset]
+  );
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [route, setRoute] = useState<PageRoute>({ page: 'overview' });
+  const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+
+  const isAdmin = Boolean(
+    user &&
+      user.emailVerified &&
+      user.email?.toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase()
+  );
+
+  const refreshData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await loadLeagueDataset();
+      setRawDataset(data);
+      setSelectedSeasonId((prev) => {
+        if (prev && (prev === 'all' || data.seasons.some((s) => s.id === prev))) return prev;
+        const curr = data.seasons.find((s) => s.isCurrent) ?? data.seasons[data.seasons.length - 1];
+        return curr ? curr.id : 'all';
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load league database');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    refreshData();
+  }, [refreshData]);
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, []);
+
+  const navigate = useCallback((next: PageRoute) => {
+    setRoute(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const signInAdmin = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+  }, []);
+
+  const signOutAdmin = useCallback(async () => {
+    await signOut(auth);
+  }, []);
+
+  const teamById = useMemo(() => {
+    const map = new Map<string, Team>();
+    for (const t of dataset.teams) map.set(t.id, t);
+    return map;
+  }, [dataset.teams]);
+
+  const playerById = useMemo(() => {
+    const map = new Map<string, Player>();
+    for (const p of dataset.players) map.set(p.id, p);
+    return map;
+  }, [dataset.players]);
+
+  const seasonById = useMemo(() => {
+    const map = new Map<string, Season>();
+    for (const s of dataset.seasons) map.set(s.id, s);
+    return map;
+  }, [dataset.seasons]);
+
+  const mediaByEntityId = useMemo(() => {
+    const map = new Map<string, MediaAsset>();
+    for (const m of dataset.mediaAssets) map.set(m.entityId, m);
+    return map;
+  }, [dataset.mediaAssets]);
+
+  const currentSeason = useMemo(() => {
+    if (dataset.seasons.length === 0) return null;
+    if (selectedSeasonId && selectedSeasonId !== 'all') {
+      return seasonById.get(selectedSeasonId) ?? dataset.seasons[dataset.seasons.length - 1];
+    }
+    return dataset.seasons.find((s) => s.isCurrent) ?? dataset.seasons[dataset.seasons.length - 1];
+  }, [dataset.seasons, selectedSeasonId, seasonById]);
+
+  const value: LeagueContextValue = {
+    ...dataset,
+    loading,
+    error,
+    authReady,
+    user,
+    isAdmin,
+    route,
+    selectedSeasonId,
+    searchOpen,
+    setSearchOpen,
+    setSelectedSeasonId,
+    navigate,
+    refreshData,
+    signInAdmin,
+    signOutAdmin,
+    teamById,
+    playerById,
+    seasonById,
+    mediaByEntityId,
+    currentSeason,
+    firestoreDataset: rawDataset,
+  };
+
+  return <LeagueContext.Provider value={value}>{children}</LeagueContext.Provider>;
+}
+
+export function useLeague(): LeagueContextValue {
+  const ctx = useContext(LeagueContext);
+  if (!ctx) throw new Error('useLeague must be used inside LeagueProvider');
+  return ctx;
+}
+
+export type {
+  Accolade,
+  CareerAverage,
+  Championship,
+  Game,
+  MediaAsset,
+  Player,
+  PlayerGameStat,
+  PlayerSeasonProfile,
+  PlayoffSeries,
+  Season,
+  SeasonStat,
+  Team,
+  TeamStanding,
+  Transfer,
+};

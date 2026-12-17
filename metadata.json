@@ -1,0 +1,6 @@
+{
+  "name": "Baseline — MyNBA League Analytics",
+  "description": "Production basketball statistics, standings, historical archive, and administration platform for a custom 30-team MyNBA league.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

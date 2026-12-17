@@ -1,0 +1,490 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connection check document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email == 'lachlanrochee@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    function optString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function optNumber(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is int || data[field] is float);
+    }
+
+    function isNum(val) {
+      return val is int || val is float;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidSeason(data) {
+      return data.keys().hasAll(['id', 'label', 'seasonNumber', 'isCurrent', 'status'])
+        && data.keys().hasOnly(['id', 'label', 'seasonNumber', 'isCurrent', 'status', 'championTeamId', 'finalsMvpPlayerId', 'notes', 'updatedAt'])
+        && isValidId(data.id)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
+        && isNum(data.seasonNumber) && data.seasonNumber >= 1 && data.seasonNumber <= 500
+        && data.isCurrent is bool
+        && data.status in ['upcoming', 'active', 'completed']
+        && optString(data, 'championTeamId', 64)
+        && optString(data, 'finalsMvpPlayerId', 128)
+        && optString(data, 'notes', 500)
+        && optString(data, 'updatedAt', 64);
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll(['id', 'name', 'code', 'conference', 'primaryColor', 'secondaryColor'])
+        && data.keys().hasOnly(['id', 'name', 'city', 'code', 'conference', 'division', 'primaryColor', 'secondaryColor', 'logoUrl', 'foundedYear'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && optString(data, 'city', 60)
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 8
+        && data.conference in ['East', 'West']
+        && optString(data, 'division', 40)
+        && data.primaryColor is string && data.primaryColor.size() >= 4 && data.primaryColor.size() <= 16
+        && data.secondaryColor is string && data.secondaryColor.size() >= 4 && data.secondaryColor.size() <= 16
+        && optString(data, 'logoUrl', 500)
+        && optNumber(data, 'foundedYear');
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll(['id', 'name', 'isActive'])
+        && data.keys().hasOnly(['id', 'name', 'currentTeamId', 'jerseyNumber', 'primaryPos', 'secondaryPos', 'ovr', 'age', 'height', 'weightLb', 'from', 'yearsPro', 'draft', 'personality', 'portraitUrl', 'isActive'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && optString(data, 'currentTeamId', 64)
+        && optString(data, 'jerseyNumber', 10)
+        && optString(data, 'primaryPos', 16)
+        && optString(data, 'secondaryPos', 16)
+        && optNumber(data, 'ovr')
+        && optNumber(data, 'age')
+        && optString(data, 'height', 20)
+        && optNumber(data, 'weightLb')
+        && optString(data, 'from', 100)
+        && optNumber(data, 'yearsPro')
+        && optString(data, 'draft', 120)
+        && optString(data, 'personality', 80)
+        && optString(data, 'portraitUrl', 500)
+        && data.isActive is bool;
+    }
+
+    function isValidPlayerSeasonProfile(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'playerId', 'playerName', 'teamId'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'seasonNumber', 'playerId', 'playerName', 'teamId', 'teamCode', 'teamName', 'jerseyNumber', 'primaryPos', 'secondaryPos', 'ovr', 'age', 'height', 'weightLb', 'from', 'yearsPro', 'draft', 'personality', 'awardHistoryText'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && optNumber(data, 'seasonNumber')
+        && isValidId(data.playerId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 120
+        && isValidId(data.teamId)
+        && optString(data, 'teamCode', 8)
+        && optString(data, 'teamName', 80)
+        && optString(data, 'jerseyNumber', 10)
+        && optString(data, 'primaryPos', 16)
+        && optString(data, 'secondaryPos', 16)
+        && optNumber(data, 'ovr')
+        && optNumber(data, 'age')
+        && optString(data, 'height', 20)
+        && optNumber(data, 'weightLb')
+        && optString(data, 'from', 100)
+        && optNumber(data, 'yearsPro')
+        && optString(data, 'draft', 120)
+        && optString(data, 'personality', 80)
+        && optString(data, 'awardHistoryText', 600);
+    }
+
+    function isValidSeasonStat(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'seasonNumber', 'playerId', 'playerName', 'teamId'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'seasonNumber', 'playerId', 'playerName', 'teamId', 'teamCode', 'teamName', 'gp', 'gs', 'mpg', 'ppg', 'orpg', 'rpg', 'apg', 'spg', 'bpg', 'topg', 'fgPct', 'threePct', 'ftPct', 'totalPts', 'totalReb', 'totalAst', 'totalStl', 'totalBlk', 'totalTov'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && isNum(data.seasonNumber)
+        && isValidId(data.playerId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 120
+        && isValidId(data.teamId)
+        && optString(data, 'teamCode', 8)
+        && optString(data, 'teamName', 80)
+        && optNumber(data, 'gp')
+        && optNumber(data, 'gs')
+        && optNumber(data, 'mpg')
+        && optNumber(data, 'ppg')
+        && optNumber(data, 'orpg')
+        && optNumber(data, 'rpg')
+        && optNumber(data, 'apg')
+        && optNumber(data, 'spg')
+        && optNumber(data, 'bpg')
+        && optNumber(data, 'topg')
+        && optNumber(data, 'fgPct')
+        && optNumber(data, 'threePct')
+        && optNumber(data, 'ftPct')
+        && optNumber(data, 'totalPts')
+        && optNumber(data, 'totalReb')
+        && optNumber(data, 'totalAst')
+        && optNumber(data, 'totalStl')
+        && optNumber(data, 'totalBlk')
+        && optNumber(data, 'totalTov');
+    }
+
+    function isValidCareerAverage(data) {
+      return data.keys().hasAll(['id', 'playerId', 'playerName'])
+        && data.keys().hasOnly(['id', 'playerId', 'playerName', 'currentTeamId', 'currentTeamName', 'ppg', 'orpg', 'rpg', 'apg', 'spg', 'bpg', 'topg', 'fgPct', 'threePct', 'ftPct', 'mpg'])
+        && isValidId(data.id)
+        && isValidId(data.playerId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 120
+        && optString(data, 'currentTeamId', 64)
+        && optString(data, 'currentTeamName', 80)
+        && optNumber(data, 'ppg')
+        && optNumber(data, 'orpg')
+        && optNumber(data, 'rpg')
+        && optNumber(data, 'apg')
+        && optNumber(data, 'spg')
+        && optNumber(data, 'bpg')
+        && optNumber(data, 'topg')
+        && optNumber(data, 'fgPct')
+        && optNumber(data, 'threePct')
+        && optNumber(data, 'ftPct')
+        && optNumber(data, 'mpg');
+    }
+
+    function isValidTeamStanding(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'conference', 'rank', 'teamId', 'teamName', 'wins', 'losses'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'conference', 'rank', 'teamId', 'teamName', 'code', 'wins', 'losses', 'winPct', 'gb', 'home', 'road', 'conf', 'div', 'ppg', 'papg', 'diff', 'streak'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && data.conference in ['East', 'West']
+        && isNum(data.rank) && data.rank >= 1 && data.rank <= 30
+        && isValidId(data.teamId)
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 80
+        && optString(data, 'code', 8)
+        && isNum(data.wins) && data.wins >= 0 && data.wins <= 200
+        && isNum(data.losses) && data.losses >= 0 && data.losses <= 200
+        && optNumber(data, 'winPct')
+        && optString(data, 'gb', 16)
+        && optString(data, 'home', 20)
+        && optString(data, 'road', 20)
+        && optString(data, 'conf', 20)
+        && optString(data, 'div', 20)
+        && optNumber(data, 'ppg')
+        && optNumber(data, 'papg')
+        && optNumber(data, 'diff')
+        && optString(data, 'streak', 16);
+    }
+
+    function isValidAccolade(data) {
+      return data.keys().hasAll(['id', 'playerId', 'playerName', 'award', 'seasonId'])
+        && data.keys().hasOnly(['id', 'playerId', 'playerName', 'teamId', 'teamName', 'award', 'awardYear', 'seasonId', 'seasonLabel', 'seasonNumber'])
+        && isValidId(data.id)
+        && isValidId(data.playerId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 120
+        && optString(data, 'teamId', 64)
+        && optString(data, 'teamName', 80)
+        && data.award is string && data.award.size() >= 1 && data.award.size() <= 100
+        && optNumber(data, 'awardYear')
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && optNumber(data, 'seasonNumber');
+    }
+
+    function isValidPlayoffSeries(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'conference', 'round', 'roundName', 'status', 'bestOf'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'conference', 'round', 'roundName', 'matchupSlot', 'higherSeedTeamId', 'higherSeedRank', 'lowerSeedTeamId', 'lowerSeedRank', 'higherSeedWins', 'lowerSeedWins', 'winnerTeamId', 'status', 'bestOf'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && data.conference in ['East', 'West', 'Finals']
+        && isNum(data.round) && data.round >= 1 && data.round <= 4
+        && data.roundName is string && data.roundName.size() >= 1 && data.roundName.size() <= 60
+        && optNumber(data, 'matchupSlot')
+        && optString(data, 'higherSeedTeamId', 64)
+        && optNumber(data, 'higherSeedRank')
+        && optString(data, 'lowerSeedTeamId', 64)
+        && optNumber(data, 'lowerSeedRank')
+        && optNumber(data, 'higherSeedWins')
+        && optNumber(data, 'lowerSeedWins')
+        && optString(data, 'winnerTeamId', 64)
+        && data.status in ['scheduled', 'in_progress', 'completed']
+        && isNum(data.bestOf) && data.bestOf >= 1 && data.bestOf <= 7;
+    }
+
+    function isValidGame(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'gameType', 'date', 'homeTeamId', 'awayTeamId', 'homeScore', 'awayScore', 'winnerTeamId'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'gameType', 'seriesId', 'gameNumber', 'date', 'homeTeamId', 'awayTeamId', 'homeScore', 'awayScore', 'winnerTeamId', 'overtimePeriods', 'notes'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && data.gameType in ['regular', 'playoff']
+        && optString(data, 'seriesId', 160)
+        && optNumber(data, 'gameNumber')
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && isValidId(data.homeTeamId)
+        && isValidId(data.awayTeamId)
+        && isNum(data.homeScore) && data.homeScore >= 0 && data.homeScore <= 300
+        && isNum(data.awayScore) && data.awayScore >= 0 && data.awayScore <= 300
+        && isValidId(data.winnerTeamId)
+        && optNumber(data, 'overtimePeriods')
+        && optString(data, 'notes', 300);
+    }
+
+    function isValidPlayerGameStat(data) {
+      return data.keys().hasAll(['id', 'gameId', 'seasonId', 'gameType', 'playerId', 'teamId', 'pts', 'reb', 'ast'])
+        && data.keys().hasOnly(['id', 'gameId', 'seasonId', 'gameType', 'date', 'playerId', 'playerName', 'teamId', 'opponentTeamId', 'isStarter', 'min', 'pts', 'oreb', 'dreb', 'reb', 'ast', 'stl', 'blk', 'tov', 'pf', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta', 'plusMinus'])
+        && isValidId(data.id)
+        && isValidId(data.gameId)
+        && isValidId(data.seasonId)
+        && data.gameType in ['regular', 'playoff']
+        && optString(data, 'date', 32)
+        && isValidId(data.playerId)
+        && optString(data, 'playerName', 120)
+        && isValidId(data.teamId)
+        && optString(data, 'opponentTeamId', 64)
+        && (!( 'isStarter' in data ) || data.isStarter == null || data.isStarter is bool)
+        && optNumber(data, 'min')
+        && isNum(data.pts)
+        && optNumber(data, 'oreb')
+        && optNumber(data, 'dreb')
+        && isNum(data.reb)
+        && isNum(data.ast)
+        && optNumber(data, 'stl')
+        && optNumber(data, 'blk')
+        && optNumber(data, 'tov')
+        && optNumber(data, 'pf')
+        && optNumber(data, 'fgm')
+        && optNumber(data, 'fga')
+        && optNumber(data, 'tpm')
+        && optNumber(data, 'tpa')
+        && optNumber(data, 'ftm')
+        && optNumber(data, 'fta')
+        && optNumber(data, 'plusMinus');
+    }
+
+    function isValidTransfer(data) {
+      return data.keys().hasAll(['id', 'playerId', 'playerName', 'toTeamId', 'seasonId', 'date', 'transactionType'])
+        && data.keys().hasOnly(['id', 'playerId', 'playerName', 'fromTeamId', 'toTeamId', 'seasonId', 'seasonLabel', 'date', 'transactionType', 'notes'])
+        && isValidId(data.id)
+        && isValidId(data.playerId)
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 120
+        && optString(data, 'fromTeamId', 64)
+        && isValidId(data.toTeamId)
+        && isValidId(data.seasonId)
+        && optString(data, 'seasonLabel', 40)
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && data.transactionType in ['Trade', 'Free Agency', 'Draft', 'Waiver', 'Extension']
+        && optString(data, 'notes', 300);
+    }
+
+    function isValidChampionship(data) {
+      return data.keys().hasAll(['id', 'seasonId', 'seasonLabel', 'championTeamId', 'championTeamName'])
+        && data.keys().hasOnly(['id', 'seasonId', 'seasonLabel', 'seasonNumber', 'championTeamId', 'championTeamName', 'runnerUpTeamId', 'runnerUpTeamName', 'seriesScore', 'finalsMvpPlayerId', 'finalsMvpPlayerName'])
+        && isValidId(data.id)
+        && isValidId(data.seasonId)
+        && data.seasonLabel is string && data.seasonLabel.size() >= 1 && data.seasonLabel.size() <= 40
+        && optNumber(data, 'seasonNumber')
+        && isValidId(data.championTeamId)
+        && data.championTeamName is string && data.championTeamName.size() >= 1 && data.championTeamName.size() <= 80
+        && optString(data, 'runnerUpTeamId', 64)
+        && optString(data, 'runnerUpTeamName', 80)
+        && optString(data, 'seriesScore', 16)
+        && optString(data, 'finalsMvpPlayerId', 128)
+        && optString(data, 'finalsMvpPlayerName', 120);
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role == 'admin'
+        && optString(data, 'createdAt', 64);
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['id', 'kind', 'entityId', 'dataUrl'])
+        && data.keys().hasOnly(['id', 'kind', 'entityId', 'dataUrl', 'updatedAt'])
+        && isValidId(data.id)
+        && data.kind in ['player_portrait', 'team_logo']
+        && isValidId(data.entityId)
+        && data.dataUrl is string && data.dataUrl.size() >= 10 && data.dataUrl.size() <= 200000
+        && optString(data, 'updatedAt', 64);
+    }
+
+    function isValidImportLog(data) {
+      return data.keys().hasAll(['id', 'fileName', 'importedAt', 'importedByUid', 'summary'])
+        && data.keys().hasOnly(['id', 'fileName', 'importedAt', 'importedByUid', 'summary'])
+        && isValidId(data.id)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.importedAt is string && data.importedAt.size() >= 1 && data.importedAt.size() <= 64
+        && data.importedByUid == request.auth.uid
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500;
+    }
+
+    // --- Collection Rules ---
+    match /seasons/{seasonId} {
+      allow get: if isValidId(seasonId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(seasonId) && isValidSeason(incoming()) && incoming().id == seasonId;
+      allow update: if isAdmin() && isValidId(seasonId) && isValidSeason(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(seasonId);
+    }
+
+    match /teams/{teamId} {
+      allow get: if isValidId(teamId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(teamId) && isValidTeam(incoming()) && incoming().id == teamId;
+      allow update: if isAdmin() && isValidId(teamId) && isValidTeam(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(teamId);
+    }
+
+    match /players/{playerId} {
+      allow get: if isValidId(playerId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(playerId) && isValidPlayer(incoming()) && incoming().id == playerId;
+      allow update: if isAdmin() && isValidId(playerId) && isValidPlayer(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(playerId);
+    }
+
+    match /playerSeasonProfiles/{profileId} {
+      allow get: if isValidId(profileId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(profileId) && isValidPlayerSeasonProfile(incoming()) && incoming().id == profileId;
+      allow update: if isAdmin() && isValidId(profileId) && isValidPlayerSeasonProfile(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(profileId);
+    }
+
+    match /seasonStats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(statId) && isValidSeasonStat(incoming()) && incoming().id == statId;
+      allow update: if isAdmin() && isValidId(statId) && isValidSeasonStat(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(statId);
+    }
+
+    match /playoffStats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(statId) && isValidSeasonStat(incoming()) && incoming().id == statId;
+      allow update: if isAdmin() && isValidId(statId) && isValidSeasonStat(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(statId);
+    }
+
+    match /careerAverages/{playerId} {
+      allow get: if isValidId(playerId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(playerId) && isValidCareerAverage(incoming()) && incoming().id == playerId;
+      allow update: if isAdmin() && isValidId(playerId) && isValidCareerAverage(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(playerId);
+    }
+
+    match /standings/{standingId} {
+      allow get: if isValidId(standingId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(standingId) && isValidTeamStanding(incoming()) && incoming().id == standingId;
+      allow update: if isAdmin() && isValidId(standingId) && isValidTeamStanding(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(standingId);
+    }
+
+    match /accolades/{accoladeId} {
+      allow get: if isValidId(accoladeId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(accoladeId) && isValidAccolade(incoming()) && incoming().id == accoladeId;
+      allow update: if isAdmin() && isValidId(accoladeId) && isValidAccolade(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(accoladeId);
+    }
+
+    match /playoffSeries/{seriesId} {
+      allow get: if isValidId(seriesId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(seriesId) && isValidPlayoffSeries(incoming()) && incoming().id == seriesId;
+      allow update: if isAdmin() && isValidId(seriesId) && isValidPlayoffSeries(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(seriesId);
+    }
+
+    match /games/{gameId} {
+      allow get: if isValidId(gameId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(gameId) && isValidGame(incoming()) && incoming().id == gameId;
+      allow update: if isAdmin() && isValidId(gameId) && isValidGame(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(gameId);
+    }
+
+    match /playerGameStats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(statId) && isValidPlayerGameStat(incoming()) && incoming().id == statId;
+      allow update: if isAdmin() && isValidId(statId) && isValidPlayerGameStat(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(statId);
+    }
+
+    match /transfers/{transferId} {
+      allow get: if isValidId(transferId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(transferId) && isValidTransfer(incoming()) && incoming().id == transferId;
+      allow update: if isAdmin() && isValidId(transferId) && isValidTransfer(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(transferId);
+    }
+
+    match /championships/{champId} {
+      allow get: if isValidId(champId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(champId) && isValidChampionship(incoming()) && incoming().id == champId;
+      allow update: if isAdmin() && isValidId(champId) && isValidChampionship(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(champId);
+    }
+
+    match /mediaAssets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(assetId) && isValidMediaAsset(incoming()) && incoming().id == assetId;
+      allow update: if isAdmin() && isValidId(assetId) && isValidMediaAsset(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(assetId);
+    }
+
+    match /admins/{uid} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming()) && incoming().uid == uid;
+      allow update: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming()) && incoming().uid == existing().uid;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /importLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidImportLog(incoming()) && incoming().id == logId;
+      allow update, delete: if isAdmin() && isValidId(logId);
+    }
+  }
+}
