@@ -6,18 +6,38 @@ import {
   parseOptionalNumber,
   parsePercentageCell,
 } from './formatters';
+import { parseYouTubeUrl } from './youtube';
 import type {
   Accolade,
   CareerAverage,
   Championship,
   Conference,
+  Game,
   Player,
+  PlayerGameStat,
   PlayerSeasonProfile,
+  PlayoffSeries,
   Season,
   SeasonStat,
   Team,
   TeamStanding,
 } from '../types/league';
+
+export interface ExistingLeagueContext {
+  seasons?: Season[];
+  teams?: Team[];
+  players?: Player[];
+  playoffSeries?: PlayoffSeries[];
+  games?: Game[];
+}
+
+export interface ParseWorkbookOptions {
+  rosterSeasonOverride?: string;
+  importMode?: 'auto' | 'playoff_stats' | 'box_scores';
+  defaultSeasonId?: string;
+  defaultGameType?: 'regular' | 'playoff';
+  existing?: ExistingLeagueContext;
+}
 
 export interface ParsedWorkbookPreview {
   fileName: string;
@@ -27,53 +47,121 @@ export interface ParsedWorkbookPreview {
   players: Player[];
   playerSeasonProfiles: PlayerSeasonProfile[];
   seasonStats: SeasonStat[];
+  playoffStats: SeasonStat[];
   careerAverages: CareerAverage[];
   standings: TeamStanding[];
   accolades: Accolade[];
   championships: Championship[];
+  games: Game[];
+  playerGameStats: PlayerGameStat[];
   warnings: string[];
   duplicatesSkipped: number;
   rosterTargetSeasonId: string;
 }
 
-function findSheet(workbook: XLSX.WorkBook, targetName: string): XLSX.WorkSheet | null {
-  const exact = workbook.Sheets[targetName];
-  if (exact) return exact;
-  const normTarget = targetName.trim().toLowerCase();
-  const matchedName = workbook.SheetNames.find((n) => n.trim().toLowerCase() === normTarget);
-  return matchedName ? workbook.Sheets[matchedName] : null;
+type CellEntry = { raw: unknown; formatted?: string; numFmt?: string };
+type SheetRow = Record<string, CellEntry>;
+
+const KNOWN_HEADER_KEYWORDS = new Set([
+  'player',
+  'player name',
+  'name',
+  'team',
+  'tm',
+  'season',
+  'ppg',
+  'rpg',
+  'apg',
+  'pts',
+  'reb',
+  'ast',
+  'gp',
+  'mpg',
+  'min',
+  'date',
+  'opponent',
+  'opp',
+  'away team',
+  'home team',
+  'away score',
+  'home score',
+  'rank',
+  'wins',
+  'losses',
+  'award',
+  'game #',
+  'game number',
+  'game',
+  'game id',
+  'game_id',
+  'gameid',
+  'gid',
+  'id',
+  'series id',
+]);
+
+function sanitizeDocId(raw: string, maxLen = 140): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
+  return (cleaned || 'record').slice(0, maxLen);
 }
 
-function readSheetRowsFromRow6(sheet: XLSX.WorkSheet): {
+function normSeasonLabel(label: string): string {
+  return label.toLowerCase().replace(/[–—]/g, '-').replace(/\s+/g, '').trim();
+}
+
+function findSheetAny(workbook: XLSX.WorkBook, ...candidates: string[]): XLSX.WorkSheet | null {
+  for (const target of candidates) {
+    if (workbook.Sheets[target]) return workbook.Sheets[target];
+  }
+  const normCandidates = candidates.map((c) => c.trim().toLowerCase());
+  for (const norm of normCandidates) {
+    const matched = workbook.SheetNames.find((n) => n.trim().toLowerCase() === norm);
+    if (matched) return workbook.Sheets[matched];
+  }
+  for (const norm of normCandidates) {
+    const matched = workbook.SheetNames.find((n) => n.trim().toLowerCase().includes(norm));
+    if (matched) return workbook.Sheets[matched];
+  }
+  return null;
+}
+
+function scoreHeaderRow(sheet: XLSX.WorkSheet, range: XLSX.Range, r: number): number {
+  let nonEmpty = 0;
+  let keywordHits = 0;
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+    if (cell && cell.v !== undefined && String(cell.v).trim() !== '') {
+      nonEmpty++;
+      const low = String(cell.v).trim().toLowerCase();
+      if (KNOWN_HEADER_KEYWORDS.has(low)) keywordHits++;
+    }
+  }
+  if (nonEmpty < 2) return 0;
+  return keywordHits * 10 + Math.min(nonEmpty, 20);
+}
+
+function readSheetRowsSmart(sheet: XLSX.WorkSheet, preferRow6 = true): {
   headers: string[];
-  rows: Record<string, { raw: unknown; formatted?: string; numFmt?: string }>[];
+  rows: SheetRow[];
 } {
   const ref = sheet['!ref'];
   if (!ref) return { headers: [], rows: [] };
   const range = XLSX.utils.decode_range(ref);
 
-  // Headers begin on row 6 (0-indexed row 5)
-  let headerRowIdx = 5;
-  // Verify row 6 has content; fallback scan rows 0..10 if empty
-  const hasRow6Content = (() => {
-    for (let c = range.s.c; c <= range.e.c; c++) {
-      const addr = XLSX.utils.encode_cell({ r: 5, c });
-      if (sheet[addr] && sheet[addr].v !== undefined && String(sheet[addr].v).trim() !== '') return true;
-    }
-    return false;
-  })();
+  let headerRowIdx = range.s.r;
+  let bestScore = -1;
+  const maxScan = Math.min(range.e.r, range.s.r + 12);
 
-  if (!hasRow6Content) {
-    for (let r = range.s.r; r <= Math.min(range.e.r, 10); r++) {
-      let nonEmpty = 0;
-      for (let c = range.s.c; c <= range.e.c; c++) {
-        const cell = sheet[XLSX.utils.encode_cell({ r, c })];
-        if (cell && cell.v !== undefined && String(cell.v).trim() !== '') nonEmpty++;
-      }
-      if (nonEmpty >= 3) {
-        headerRowIdx = r;
-        break;
-      }
+  for (let r = range.s.r; r <= maxScan; r++) {
+    const score = scoreHeaderRow(sheet, range, r);
+    const bonus = preferRow6 && r === 5 && score > 0 ? 4 : 0;
+    if (score + bonus > bestScore) {
+      bestScore = score + bonus;
+      headerRowIdx = r;
     }
   }
 
@@ -86,9 +174,9 @@ function readSheetRowsFromRow6(sheet: XLSX.WorkSheet): {
     }
   }
 
-  const rows: Record<string, { raw: unknown; formatted?: string; numFmt?: string }>[] = [];
+  const rows: SheetRow[] = [];
   for (let r = headerRowIdx + 1; r <= range.e.r; r++) {
-    const rowObj: Record<string, { raw: unknown; formatted?: string; numFmt?: string }> = {};
+    const rowObj: SheetRow = {};
     let hasValue = false;
     for (const h of colHeaders) {
       const cell = sheet[XLSX.utils.encode_cell({ r, c: h.col })];
@@ -101,18 +189,13 @@ function readSheetRowsFromRow6(sheet: XLSX.WorkSheet): {
         numFmt: typeof cell?.z === 'string' ? cell.z : undefined,
       };
     }
-    if (hasValue) {
-      rows.push(rowObj);
-    }
+    if (hasValue) rows.push(rowObj);
   }
 
   return { headers: colHeaders.map((h) => h.name), rows };
 }
 
-function getCell(
-  row: Record<string, { raw: unknown; formatted?: string; numFmt?: string }>,
-  ...candidates: string[]
-) {
+function getCell(row: SheetRow, ...candidates: string[]): CellEntry | undefined {
   for (const key of candidates) {
     const found = row[key.toLowerCase()];
     if (found && found.raw !== null && found.raw !== undefined && String(found.raw).trim() !== '') {
@@ -126,13 +209,112 @@ function normalizeSeasonId(seasonLabel: string | null, seasonNum: number | null)
   if (seasonNum != null && Number.isFinite(seasonNum)) {
     return `season-${Math.round(seasonNum)}`;
   }
-  return `season-${slugifyId(seasonLabel || '1')}`;
+  return sanitizeDocId(`season-${slugifyId(seasonLabel || '1')}`);
+}
+
+function inferSeasonNumberFromLabel(label: string | null): number | null {
+  if (!label) return null;
+  if (label.includes('2024')) return 1;
+  if (label.includes('2025')) return 2;
+  if (label.includes('2026')) return 3;
+  if (label.includes('2027')) return 4;
+  if (label.includes('2028')) return 5;
+  const m = label.match(/season\s*(\d+)/i) || label.match(/\bs(\d+)\b/i);
+  if (m) return Number(m[1]);
+  return null;
+}
+
+function normalizeDateCell(raw: unknown, formatted?: string): string {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 20000 && raw < 80000) {
+    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
+    const d = new Date(utcMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  const str = cleanOptionalString(formatted || raw) || '';
+  if (!str) return new Date().toISOString().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const mdy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if (mdy) {
+    const y = mdy[3].length === 2 ? `20${mdy[3]}` : mdy[3];
+    const m = mdy[1].padStart(2, '0');
+    const d = mdy[2].padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const parsed = new Date(str);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return str.slice(0, 32);
+}
+
+function parseMinutesCell(raw: unknown, formatted?: string): number | null {
+  const str = cleanOptionalString(formatted || raw);
+  if (str && str.includes(':')) {
+    const parts = str.split(':');
+    const mins = Number(parts[0]);
+    const secs = Number(parts[1]);
+    if (Number.isFinite(mins) && Number.isFinite(secs)) {
+      return Number((mins + secs / 60).toFixed(1));
+    }
+  }
+  return parseOptionalNumber(raw);
+}
+
+function parseGameTypeCell(raw: unknown, fallback: 'regular' | 'playoff'): 'regular' | 'playoff' {
+  const s = cleanOptionalString(raw)?.toLowerCase() || '';
+  if (!s) return fallback;
+  if (s.includes('playoff') || s.includes('post') || s.includes('final') || s === 'po' || s === 'p') {
+    return 'playoff';
+  }
+  if (s.includes('reg') || s === 'rs' || s === 'r') return 'regular';
+  return fallback;
+}
+
+function parseGameNumberCell(raw: unknown): number | null {
+  const direct = parseOptionalNumber(raw);
+  if (direct != null && Number.isFinite(direct)) return Math.round(direct);
+  const s = cleanOptionalString(raw);
+  if (!s) return null;
+  const m = s.match(/(?:game|gm|g)\s*#?\s*([1-7])/i);
+  if (m) return Number(m[1]);
+  return null;
+}
+
+function parseBooleanCell(raw: unknown): boolean | null {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  if (typeof raw === 'boolean') return raw;
+  const s = String(raw).trim().toLowerCase();
+  if (['yes', 'y', 'true', '1', 'starter', 'gs'].includes(s)) return true;
+  if (['no', 'n', 'false', '0', 'bench'].includes(s)) return false;
+  return null;
+}
+
+function parseScorePairFromResult(raw: unknown): [number, number] | null {
+  const s = cleanOptionalString(raw);
+  if (!s) return null;
+  const m = s.match(/(\d{2,3})\s*[-–]\s*(\d{2,3})/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2])];
 }
 
 export async function parseLeagueWorkbook(
   file: File,
-  rosterSeasonOverride?: string
+  optionsOrOverride?: string | ParseWorkbookOptions
 ): Promise<ParsedWorkbookPreview> {
+  const opts: ParseWorkbookOptions =
+    typeof optionsOrOverride === 'string'
+      ? { rosterSeasonOverride: optionsOrOverride }
+      : optionsOrOverride || {};
+
+  const importMode = opts.importMode || 'auto';
+  const existingSeasons = opts.existing?.seasons || [];
+  const existingTeams = opts.existing?.teams || [];
+  const existingPlayers = opts.existing?.players || [];
+  const existingSeries = opts.existing?.playoffSeries || [];
+  const existingGames = opts.existing?.games || [];
+
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array', cellNF: true, cellStyles: false });
 
@@ -144,17 +326,46 @@ export async function parseLeagueWorkbook(
   const playersMap = new Map<string, Player>();
   const profilesMap = new Map<string, PlayerSeasonProfile>();
   const seasonStatsMap = new Map<string, SeasonStat>();
+  const playoffStatsMap = new Map<string, SeasonStat>();
   const careerMap = new Map<string, CareerAverage>();
   const standingsMap = new Map<string, TeamStanding>();
   const accoladesMap = new Map<string, Accolade>();
   const champsMap = new Map<string, Championship>();
+  const gamesMap = new Map<string, Game>();
+  const playerGameStatsMap = new Map<string, PlayerGameStat>();
+
+  // Track which existing records we look up so we don't overwrite full records unless parsed from sheet
+  const existingSeasonById = new Map(existingSeasons.map((s) => [s.id, s]));
+  const existingSeasonByLabel = new Map(existingSeasons.map((s) => [normSeasonLabel(s.label), s]));
+  const existingSeasonByNum = new Map(existingSeasons.map((s) => [s.seasonNumber, s]));
+  const existingTeamById = new Map(existingTeams.map((t) => [t.id, t]));
+  const existingTeamByCode = new Map(existingTeams.map((t) => [t.code.toUpperCase(), t]));
+  const existingTeamByName = new Map(existingTeams.map((t) => [t.name.toLowerCase(), t]));
+  const existingPlayerById = new Map(existingPlayers.map((p) => [p.id, p]));
+  const existingPlayerByName = new Map(existingPlayers.map((p) => [p.name.toLowerCase().trim(), p]));
 
   const ensureSeason = (labelRaw: string | null, numRaw: number | null): Season => {
-    const num = numRaw ?? (labelRaw?.includes('2025') ? 2 : labelRaw?.includes('2024') ? 1 : seasonsMap.size + 1);
+    if (labelRaw) {
+      const byLbl = existingSeasonByLabel.get(normSeasonLabel(labelRaw));
+      if (byLbl) return byLbl;
+      if (existingSeasonById.has(labelRaw)) return existingSeasonById.get(labelRaw)!;
+    }
+    const inferredNum = numRaw ?? inferSeasonNumberFromLabel(labelRaw);
+    if (inferredNum != null && existingSeasonByNum.has(inferredNum)) {
+      return existingSeasonByNum.get(inferredNum)!;
+    }
+    if (!labelRaw && opts.defaultSeasonId && existingSeasonById.has(opts.defaultSeasonId)) {
+      return existingSeasonById.get(opts.defaultSeasonId)!;
+    }
+    const num = inferredNum ?? seasonsMap.size + existingSeasons.length + 1;
     const id = normalizeSeasonId(labelRaw, num);
-    const existing = seasonsMap.get(id);
-    if (existing) return existing;
-    const label = labelRaw || (num === 1 ? '2024–25' : num === 2 ? '2025–26' : `Season ${num}`);
+    const existingParsed = seasonsMap.get(id);
+    if (existingParsed) return existingParsed;
+    const existingDb = existingSeasonById.get(id);
+    if (existingDb) return existingDb;
+    const label =
+      labelRaw ||
+      (num === 1 ? '2024–25' : num === 2 ? '2025–26' : num === 3 ? '2026–27' : `Season ${num}`);
     const s: Season = {
       id,
       label,
@@ -171,12 +382,22 @@ export async function parseLeagueWorkbook(
   };
 
   const ensureTeam = (teamNameRaw: string, codeRaw?: string | null, confRaw?: string | null): Team => {
-    const branding = resolveFranchiseBranding(teamNameRaw, codeRaw || undefined);
+    const cleanRaw = teamNameRaw.trim();
+    const cleanCode = codeRaw?.trim().toUpperCase();
+    if (cleanCode && existingTeamByCode.has(cleanCode)) return existingTeamByCode.get(cleanCode)!;
+    if (existingTeamByCode.has(cleanRaw.toUpperCase())) return existingTeamByCode.get(cleanRaw.toUpperCase())!;
+    if (existingTeamByName.has(cleanRaw.toLowerCase())) return existingTeamByName.get(cleanRaw.toLowerCase())!;
+    if (existingTeamById.has(slugifyId(cleanRaw))) return existingTeamById.get(slugifyId(cleanRaw))!;
+
+    const branding = resolveFranchiseBranding(cleanRaw, cleanCode || undefined);
     const canonicalCode = branding.matchedKnown
       ? branding.code
-      : (codeRaw || branding.code).trim().toUpperCase();
-    const id = slugifyId(canonicalCode || teamNameRaw);
-    const existing = teamsMap.get(id);
+      : (cleanCode || branding.code).trim().toUpperCase();
+    if (existingTeamByCode.has(canonicalCode)) return existingTeamByCode.get(canonicalCode)!;
+    const id = sanitizeDocId(slugifyId(canonicalCode || cleanRaw), 64);
+    if (existingTeamById.has(id)) return existingTeamById.get(id)!;
+
+    const existingParsed = teamsMap.get(id);
     const conf: Conference | undefined =
       confRaw && confRaw.toLowerCase().includes('west')
         ? 'West'
@@ -184,13 +405,11 @@ export async function parseLeagueWorkbook(
           ? 'East'
           : undefined;
     const candidateName =
-      branding.matchedKnown && teamNameRaw.trim().length <= 3
-        ? branding.name
-        : teamNameRaw.trim() || branding.name;
-    if (existing) {
-      if (conf) existing.conference = conf;
-      if (candidateName.length > existing.name.length) existing.name = candidateName;
-      return existing;
+      branding.matchedKnown && cleanRaw.length <= 4 ? branding.name : cleanRaw || branding.name;
+    if (existingParsed) {
+      if (conf) existingParsed.conference = conf;
+      if (candidateName.length > existingParsed.name.length) existingParsed.name = candidateName;
+      return existingParsed;
     }
     const built = buildTeamFromImport(candidateName, canonicalCode, conf);
     teamsMap.set(id, built);
@@ -199,14 +418,19 @@ export async function parseLeagueWorkbook(
 
   const ensurePlayer = (playerNameRaw: string, teamId?: string | null): Player => {
     const cleanName = playerNameRaw.trim();
-    const id = slugifyId(cleanName);
-    const existing = playersMap.get(id);
-    if (existing) {
-      if (teamId && !existing.currentTeamId) existing.currentTeamId = teamId;
-      return existing;
+    const low = cleanName.toLowerCase();
+    const slug = sanitizeDocId(slugifyId(cleanName), 120);
+
+    const existingDb = existingPlayerByName.get(low) || existingPlayerById.get(slug);
+    if (existingDb) return existingDb;
+
+    const existingParsed = playersMap.get(slug);
+    if (existingParsed) {
+      if (teamId && !existingParsed.currentTeamId) existingParsed.currentTeamId = teamId;
+      return existingParsed;
     }
     const p: Player = {
-      id,
+      id: slug,
       name: cleanName,
       currentTeamId: teamId ?? null,
       jerseyNumber: null,
@@ -223,14 +447,547 @@ export async function parseLeagueWorkbook(
       portraitUrl: null,
       isActive: true,
     };
-    playersMap.set(id, p);
+    playersMap.set(slug, p);
     return p;
   };
 
+  const findSeriesForTeams = (seasonId: string, teamAId: string, teamBId: string): PlayoffSeries | undefined => {
+    return existingSeries.find(
+      (ps) =>
+        ps.seasonId === seasonId &&
+        ((ps.higherSeedTeamId === teamAId && ps.lowerSeedTeamId === teamBId) ||
+          (ps.higherSeedTeamId === teamBId && ps.lowerSeedTeamId === teamAId))
+    );
+  };
+
+  const parseSeasonStatSheetInto = (sheet: XLSX.WorkSheet, targetMap: Map<string, SeasonStat>) => {
+    const { rows } = readSheetRowsSmart(sheet, importMode === 'auto');
+    for (const row of rows) {
+      const playerName = cleanOptionalString(getCell(row, 'Player', 'Player Name', 'Name')?.raw);
+      const teamName = cleanOptionalString(getCell(row, 'Team', 'Team Code', 'Tm')?.raw);
+      if (!playerName || !teamName) continue;
+
+      const seasonLabel = cleanOptionalString(getCell(row, 'Season', 'Year')?.raw);
+      const seasonNum = parseOptionalNumber(getCell(row, 'Season #')?.raw);
+      const season = ensureSeason(seasonLabel, seasonNum);
+      const team = ensureTeam(teamName);
+      const player = ensurePlayer(playerName, team.id);
+
+      const statId = sanitizeDocId(`${season.id}_${player.id}_${team.id}`);
+      if (targetMap.has(statId)) {
+        duplicatesSkipped++;
+        continue;
+      }
+
+      const fgCell = getCell(row, 'FG%', 'FG Pct');
+      const tpCell = getCell(row, '3P%', '3PT%', '3P Pct');
+      const ftCell = getCell(row, 'FT%', 'FT Pct');
+
+      const rawGp = parseOptionalNumber(getCell(row, 'GP', 'G', 'Games')?.raw);
+      const rawGs = parseOptionalNumber(getCell(row, 'GS', 'Starts')?.raw);
+      const gp = targetMap === seasonStatsMap ? (rawGp ?? 82) : (rawGp ?? rawGs);
+      const gs = targetMap === seasonStatsMap ? (rawGs ?? 82) : (rawGs ?? rawGp);
+      if (targetMap === playoffStatsMap && gp != null && gp > 28) {
+        const msg = `Skipped ${player.name} (${season.label}): GP=${gp} exceeds max possible playoff games (28). Check that you selected a Playoff Stats sheet, not Regular Season.`;
+        if (warnings.length < 10 && !warnings.includes(msg)) warnings.push(msg);
+        continue;
+      }
+
+      targetMap.set(statId, {
+        id: statId,
+        seasonId: season.id,
+        seasonLabel: season.label,
+        seasonNumber: season.seasonNumber,
+        playerId: player.id,
+        playerName: player.name,
+        teamId: team.id,
+        teamCode: team.code,
+        teamName: team.name,
+        gp,
+        gs,
+        mpg: parseOptionalNumber(getCell(row, 'MPG', 'MP', 'MIN')?.raw),
+        ppg: parseOptionalNumber(getCell(row, 'PPG', 'PTS')?.raw),
+        orpg: parseOptionalNumber(getCell(row, 'ORPG', 'ORB', 'OREB')?.raw),
+        rpg: parseOptionalNumber(getCell(row, 'RPG', 'TRB', 'REB')?.raw),
+        apg: parseOptionalNumber(getCell(row, 'APG', 'AST')?.raw),
+        spg: parseOptionalNumber(getCell(row, 'SPG', 'STL')?.raw),
+        bpg: parseOptionalNumber(getCell(row, 'BPG', 'BLK')?.raw),
+        topg: parseOptionalNumber(getCell(row, 'TOPG', 'TOV', 'TO')?.raw),
+        fgPct: parsePercentageCell(fgCell?.raw, fgCell?.formatted, fgCell?.numFmt),
+        threePct: parsePercentageCell(tpCell?.raw, tpCell?.formatted, tpCell?.numFmt),
+        ftPct: parsePercentageCell(ftCell?.raw, ftCell?.formatted, ftCell?.numFmt),
+        totalPts: parseOptionalNumber(getCell(row, 'TOT PTS', 'Total PTS', 'Total Points')?.raw),
+        totalReb: parseOptionalNumber(getCell(row, 'TOT REB', 'Total REB', 'Total Rebounds')?.raw),
+        totalAst: parseOptionalNumber(getCell(row, 'TOT AST', 'Total AST', 'Total Assists')?.raw),
+        totalStl: parseOptionalNumber(getCell(row, 'TOT STL', 'Total STL', 'Total Steals')?.raw),
+        totalBlk: parseOptionalNumber(getCell(row, 'TOT BLK', 'Total BLK', 'Total Blocks')?.raw),
+        totalTov: parseOptionalNumber(getCell(row, 'TOT TOV', 'Total TOV', 'Total Turnovers')?.raw),
+      });
+    }
+  };
+
+  // --- FOCUSED MODE: Playoff Stats Only ---
+  if (importMode === 'playoff_stats') {
+    const matchedPlayoffSheet = findSheetAny(
+      workbook,
+      'Playoff Stats',
+      'Playoffs Stats',
+      'Postseason Stats',
+      'Playoffs'
+    );
+    const firstSheetName = workbook.SheetNames[0] || '';
+    const isLikelyNonPlayoffSheet = /season\s*stat|regular|standing|roster|career|accolade/i.test(
+      firstSheetName
+    );
+    const sheet =
+      matchedPlayoffSheet ||
+      (workbook.SheetNames.length === 1 && !isLikelyNonPlayoffSheet
+        ? workbook.Sheets[firstSheetName]
+        : null);
+    if (sheet) {
+      parseSeasonStatSheetInto(sheet, playoffStatsMap);
+    } else {
+      warnings.push(
+        `No "Playoff Stats" sheet found (sheets in file: ${workbook.SheetNames.join(', ')}). Refused to import Regular Season stats into Playoffs.`
+      );
+    }
+    return {
+      fileName: file.name,
+      sheetsFound: workbook.SheetNames,
+      seasons: Array.from(seasonsMap.values()).sort((a, b) => a.seasonNumber - b.seasonNumber),
+      teams: Array.from(teamsMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      players: Array.from(playersMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      playerSeasonProfiles: [],
+      seasonStats: [],
+      playoffStats: Array.from(playoffStatsMap.values()),
+      careerAverages: [],
+      standings: [],
+      accolades: [],
+      championships: [],
+      games: [],
+      playerGameStats: [],
+      warnings,
+      duplicatesSkipped,
+      rosterTargetSeasonId: opts.defaultSeasonId || existingSeasons[existingSeasons.length - 1]?.id || '',
+    };
+  }
+
+  // Helper to parse Games sheet
+  const parseGamesSheet = (sheet: XLSX.WorkSheet) => {
+    const { rows } = readSheetRowsSmart(sheet, false);
+    for (const row of rows) {
+      const awayRaw = cleanOptionalString(getCell(row, 'Away Team', 'Away', 'Visitor', 'Team A')?.raw);
+      const homeRaw = cleanOptionalString(getCell(row, 'Home Team', 'Home', 'Team B')?.raw);
+      if (!awayRaw || !homeRaw) continue;
+
+      const awayTeam = ensureTeam(awayRaw);
+      const homeTeam = ensureTeam(homeRaw);
+      const seasonLabel = cleanOptionalString(getCell(row, 'Season', 'Year')?.raw);
+      const season = ensureSeason(seasonLabel, parseOptionalNumber(getCell(row, 'Season #')?.raw));
+      const gameType = parseGameTypeCell(
+        getCell(row, 'Game Type', 'Type', 'Stage')?.raw,
+        opts.defaultGameType || 'playoff'
+      );
+      const dateCell = getCell(row, 'Date', 'Game Date');
+      const date = normalizeDateCell(dateCell?.raw, dateCell?.formatted);
+      const gameNumber = parseGameNumberCell(getCell(row, 'Game #', 'Game Number', 'G#', 'Game')?.raw);
+      const awayScore = Math.max(
+        0,
+        Math.min(300, Math.round(parseOptionalNumber(getCell(row, 'Away Score', 'Score A', 'Visitor Score')?.raw) ?? 0))
+      );
+      const homeScore = Math.max(
+        0,
+        Math.min(300, Math.round(parseOptionalNumber(getCell(row, 'Home Score', 'Score B')?.raw) ?? 0))
+      );
+
+      const explicitId = cleanOptionalString(
+        getCell(row, 'Game ID', 'Game_ID', 'GameID', 'GID', 'Game Id', 'ID')?.raw
+      );
+      const gameId = explicitId
+        ? sanitizeDocId(explicitId)
+        : sanitizeDocId(
+            `gm-${season.id}-${gameType}-${date}-${awayTeam.id}-at-${homeTeam.id}${gameNumber != null ? `-g${gameNumber}` : ''}`
+          );
+
+      if (gamesMap.has(gameId)) {
+        duplicatesSkipped++;
+        continue;
+      }
+
+      const explicitSeriesId = cleanOptionalString(getCell(row, 'Series ID')?.raw);
+      const matchedSeries =
+        gameType === 'playoff'
+          ? explicitSeriesId || findSeriesForTeams(season.id, awayTeam.id, homeTeam.id)?.id || null
+          : null;
+
+      const rawVideo = cleanOptionalString(getCell(row, 'YouTube URL', 'Video URL', 'Video', 'YouTube')?.raw);
+      const parsedVideo = rawVideo ? parseYouTubeUrl(rawVideo) : null;
+
+      gamesMap.set(gameId, {
+        id: gameId,
+        seasonId: season.id,
+        seasonLabel: season.label,
+        gameType,
+        seriesId: matchedSeries,
+        gameNumber,
+        date,
+        homeTeamId: homeTeam.id,
+        awayTeamId: awayTeam.id,
+        homeScore,
+        awayScore,
+        winnerTeamId: homeScore >= awayScore ? homeTeam.id : awayTeam.id,
+        overtimePeriods: parseOptionalNumber(getCell(row, 'OT', 'Overtime', 'Overtime Periods')?.raw) ?? 0,
+        notes: cleanOptionalString(getCell(row, 'Notes', 'Round', 'Note')?.raw)?.slice(0, 300) ?? null,
+        videoUrl: parsedVideo?.watchUrl ?? null,
+      });
+    }
+  };
+
+  // Helper to parse Box Scores sheet (playerGameStats + auto-creates missing Games)
+  const parseBoxScoresSheet = (sheet: XLSX.WorkSheet) => {
+    const { rows } = readSheetRowsSmart(sheet, false);
+    const defaultType = opts.defaultGameType || 'playoff';
+
+    // Track provisional games when rows don't have explicit Game IDs
+    const autoGameMeta = new Map<
+      string,
+      {
+        game: Game;
+        pointsByTeam: Map<string, number>;
+        explicitScores: Map<string, number>;
+      }
+    >();
+
+    for (const row of rows) {
+      const playerName = cleanOptionalString(getCell(row, 'Player', 'Player Name', 'Name')?.raw);
+      const teamRaw = cleanOptionalString(getCell(row, 'Team', 'Team Code', 'Tm')?.raw);
+      if (!playerName || !teamRaw) continue;
+
+      const team = ensureTeam(teamRaw);
+      const oppRaw = cleanOptionalString(getCell(row, 'Opponent', 'Opp', 'Opponent Team', 'VS')?.raw);
+      let oppTeam = oppRaw ? ensureTeam(oppRaw) : null;
+      const player = ensurePlayer(playerName, team.id);
+
+      const explicitGameIdRaw = cleanOptionalString(
+        getCell(row, 'Game ID', 'Game_ID', 'GameID', 'GID', 'Game Id', 'ID')?.raw
+      );
+      const explicitGameId = explicitGameIdRaw ? sanitizeDocId(explicitGameIdRaw) : '';
+
+      const findExistingGameById = (id: string): Game | undefined =>
+        gamesMap.get(id) ||
+        autoGameMeta.get(id)?.game ||
+        existingGames.find((g) => g.id === id || sanitizeDocId(g.id) === id);
+
+      const matchedByGameId = explicitGameId ? findExistingGameById(explicitGameId) : undefined;
+
+      const seasonLabel = cleanOptionalString(getCell(row, 'Season', 'Year')?.raw);
+      const seasonNumRaw = parseOptionalNumber(getCell(row, 'Season #')?.raw);
+      const season =
+        !seasonLabel && seasonNumRaw == null && matchedByGameId
+          ? existingSeasonById.get(matchedByGameId.seasonId) ||
+            seasonsMap.get(matchedByGameId.seasonId) ||
+            ensureSeason(matchedByGameId.seasonLabel ?? null, null)
+          : ensureSeason(seasonLabel, seasonNumRaw);
+
+      const gameTypeCellRaw = getCell(row, 'Game Type', 'Type', 'Stage')?.raw;
+      const gameType =
+        cleanOptionalString(gameTypeCellRaw) || !matchedByGameId
+          ? parseGameTypeCell(gameTypeCellRaw, defaultType)
+          : matchedByGameId.gameType;
+
+      const dateCell = getCell(row, 'Date', 'Game Date');
+      const hasExplicitDate = Boolean(cleanOptionalString(dateCell?.formatted || dateCell?.raw));
+      const date = hasExplicitDate
+        ? normalizeDateCell(dateCell?.raw, dateCell?.formatted)
+        : matchedByGameId?.date || normalizeDateCell(dateCell?.raw, dateCell?.formatted);
+
+      const rawGameNumber = parseGameNumberCell(getCell(row, 'Game #', 'Game Number', 'G#', 'Game')?.raw);
+      const gameNumber = rawGameNumber ?? matchedByGameId?.gameNumber ?? null;
+
+      // Inherit Opponent from the matched Game ID if the Box Scores row omits Opponent
+      if (!oppTeam && matchedByGameId) {
+        const otherId =
+          matchedByGameId.homeTeamId === team.id
+            ? matchedByGameId.awayTeamId
+            : matchedByGameId.awayTeamId === team.id
+              ? matchedByGameId.homeTeamId
+              : null;
+        if (otherId && otherId !== team.id) {
+          oppTeam = existingTeamById.get(otherId) || teamsMap.get(otherId) || null;
+        }
+      }
+
+      const haRaw = cleanOptionalString(getCell(row, 'Home/Away', 'H/A', 'Location', 'Venue')?.raw)?.toLowerCase() || '';
+      const isAway = haRaw === 'a' || haRaw.includes('away') || haRaw === '@' || haRaw.includes('road');
+      const isHome = haRaw === 'h' || haRaw.includes('home') || haRaw === 'vs';
+
+      let gameId = matchedByGameId ? matchedByGameId.id : explicitGameId;
+
+      // Fallback matching by (season, gameType, teams, gameNumber/date) ONLY when Game ID is omitted
+      if (!gameId && oppTeam) {
+        const pairKey = [team.id, oppTeam.id].sort().join('-vs-');
+        gameId = sanitizeDocId(
+          `gm-${season.id}-${gameType}-${date}-${pairKey}${gameNumber != null ? `-g${gameNumber}` : ''}`
+        );
+
+        const existingMatch = existingGames.find(
+          (g) =>
+            g.seasonId === season.id &&
+            g.gameType === gameType &&
+            ((g.homeTeamId === team.id && g.awayTeamId === oppTeam!.id) ||
+              (g.homeTeamId === oppTeam!.id && g.awayTeamId === team.id)) &&
+            (gameNumber != null ? g.gameNumber === gameNumber : g.date === date)
+        );
+        if (existingMatch) {
+          gameId = existingMatch.id;
+        } else {
+          const allCandidateGames = [
+            ...gamesMap.values(),
+            ...Array.from(autoGameMeta.values()).map((e) => e.game),
+          ];
+          for (const g of allCandidateGames) {
+            if (
+              g.seasonId === season.id &&
+              g.gameType === gameType &&
+              ((g.homeTeamId === team.id && g.awayTeamId === oppTeam!.id) ||
+                (g.homeTeamId === oppTeam!.id && g.awayTeamId === team.id)) &&
+              (gameNumber != null ? g.gameNumber === gameNumber : g.date === date)
+            ) {
+              gameId = g.id;
+              break;
+            }
+          }
+        }
+      } else if (!gameId) {
+        gameId = sanitizeDocId(
+          `gm-${season.id}-${gameType}-${date}-${team.id}${gameNumber != null ? `-g${gameNumber}` : ''}`
+        );
+      }
+
+      const pts = parseOptionalNumber(getCell(row, 'PTS', 'Points')?.raw) ?? 0;
+      const oreb = parseOptionalNumber(getCell(row, 'OREB', 'ORB', 'OReb')?.raw);
+      const dreb = parseOptionalNumber(getCell(row, 'DREB', 'DRB', 'DReb')?.raw);
+      const rebRaw = parseOptionalNumber(getCell(row, 'REB', 'TRB', 'Rebounds')?.raw);
+      const reb = rebRaw ?? ((oreb ?? 0) + (dreb ?? 0));
+      const ast = parseOptionalNumber(getCell(row, 'AST', 'Assists')?.raw) ?? 0;
+      const minCell = getCell(row, 'MIN', 'MP', 'Minutes');
+
+      const statId = sanitizeDocId(`${gameId}_${player.id}`);
+      if (playerGameStatsMap.has(statId)) {
+        duplicatesSkipped++;
+        continue;
+      }
+
+      playerGameStatsMap.set(statId, {
+        id: statId,
+        gameId,
+        seasonId: season.id,
+        gameType,
+        date,
+        playerId: player.id,
+        playerName: player.name,
+        teamId: team.id,
+        opponentTeamId: oppTeam?.id ?? null,
+        isStarter: parseBooleanCell(getCell(row, 'Starter', 'GS', 'Started')?.raw),
+        min: parseMinutesCell(minCell?.raw, minCell?.formatted),
+        pts,
+        oreb,
+        dreb,
+        reb,
+        ast,
+        stl: parseOptionalNumber(getCell(row, 'STL', 'Steals')?.raw),
+        blk: parseOptionalNumber(getCell(row, 'BLK', 'Blocks')?.raw),
+        tov: parseOptionalNumber(getCell(row, 'TOV', 'TO', 'Turnovers')?.raw),
+        pf: parseOptionalNumber(getCell(row, 'PF', 'Fouls')?.raw),
+        fgm: parseOptionalNumber(getCell(row, 'FGM', 'FG')?.raw),
+        fga: parseOptionalNumber(getCell(row, 'FGA')?.raw),
+        tpm: parseOptionalNumber(getCell(row, '3PM', 'TPM', '3P')?.raw),
+        tpa: parseOptionalNumber(getCell(row, '3PA', 'TPA')?.raw),
+        ftm: parseOptionalNumber(getCell(row, 'FTM', 'FT')?.raw),
+        fta: parseOptionalNumber(getCell(row, 'FTA')?.raw),
+        plusMinus: parseOptionalNumber(getCell(row, '+/-', 'Plus/Minus', 'PM', 'PlusMinus')?.raw),
+      });
+
+      // Ensure parent Game record exists (or backfill missing seriesId/gameNumber on an existing DB game)
+      const existingDbGame = existingGames.find((g) => g.id === gameId);
+      if (existingDbGame) {
+        if (gameType === 'playoff' && oppTeam && (!existingDbGame.seriesId || (gameNumber != null && existingDbGame.gameNumber == null))) {
+          const explicitSeriesId = cleanOptionalString(getCell(row, 'Series ID')?.raw);
+          const matchedSeries =
+            existingDbGame.seriesId ||
+            explicitSeriesId ||
+            findSeriesForTeams(season.id, team.id, oppTeam.id)?.id ||
+            null;
+          if (matchedSeries !== existingDbGame.seriesId || (gameNumber != null && existingDbGame.gameNumber == null)) {
+            gamesMap.set(gameId, {
+              ...existingDbGame,
+              seriesId: matchedSeries,
+              gameNumber: existingDbGame.gameNumber ?? gameNumber,
+            });
+          }
+        }
+      } else if (!gamesMap.has(gameId)) {
+        let entry = autoGameMeta.get(gameId);
+        if (!entry) {
+          const homeTeamId = isAway && oppTeam ? oppTeam.id : team.id;
+          const awayTeamId = isAway && oppTeam ? team.id : oppTeam?.id || team.id;
+          const explicitSeriesId = cleanOptionalString(getCell(row, 'Series ID')?.raw);
+          const matchedSeries =
+            gameType === 'playoff' && oppTeam
+              ? explicitSeriesId || findSeriesForTeams(season.id, team.id, oppTeam.id)?.id || null
+              : null;
+          if (gameType === 'playoff' && !matchedSeries && oppTeam) {
+            const msg = `No bracket series matched ${team.code} vs ${oppTeam.code} in ${season.label}. Check the Opponent column, Season selector, or Series ID.`;
+            if (!warnings.includes(msg)) warnings.push(msg);
+          }
+          const rawVideo = cleanOptionalString(getCell(row, 'YouTube URL', 'Video URL')?.raw);
+          const parsedVideo = rawVideo ? parseYouTubeUrl(rawVideo) : null;
+
+          entry = {
+            game: {
+              id: gameId,
+              seasonId: season.id,
+              seasonLabel: season.label,
+              gameType,
+              seriesId: matchedSeries,
+              gameNumber,
+              date,
+              homeTeamId,
+              awayTeamId,
+              homeScore: 0,
+              awayScore: 0,
+              winnerTeamId: homeTeamId,
+              overtimePeriods: 0,
+              notes: cleanOptionalString(getCell(row, 'Notes', 'Round')?.raw)?.slice(0, 300) ?? null,
+              videoUrl: parsedVideo?.watchUrl ?? null,
+            },
+            pointsByTeam: new Map(),
+            explicitScores: new Map(),
+          };
+          autoGameMeta.set(gameId, entry);
+        } else {
+          // If a second team shows up under the same Game ID with no Opponent column, pair them automatically
+          if (entry.game.homeTeamId === entry.game.awayTeamId && team.id !== entry.game.homeTeamId) {
+            entry.game.awayTeamId = team.id;
+            if (!entry.game.seriesId && gameType === 'playoff') {
+              entry.game.seriesId = findSeriesForTeams(season.id, entry.game.homeTeamId, entry.game.awayTeamId)?.id || null;
+            }
+          }
+          if (isHome && oppTeam && entry.game.homeTeamId !== team.id) {
+            entry.game.homeTeamId = team.id;
+            entry.game.awayTeamId = oppTeam.id;
+          }
+        }
+
+        entry.pointsByTeam.set(team.id, (entry.pointsByTeam.get(team.id) ?? 0) + pts);
+
+        const tmScore = parseOptionalNumber(getCell(row, 'Team Score', 'Tm Score', 'PF Score')?.raw);
+        const opScore = parseOptionalNumber(getCell(row, 'Opp Score', 'Opponent Score', 'PA Score')?.raw);
+        const pairFromRes = parseScorePairFromResult(getCell(row, 'Result', 'Score')?.raw);
+        if (tmScore != null) entry.explicitScores.set(team.id, tmScore);
+        if (opScore != null && oppTeam) entry.explicitScores.set(oppTeam.id, opScore);
+        if (pairFromRes && tmScore == null && opScore == null) {
+          const resStr = cleanOptionalString(getCell(row, 'Result', 'Score')?.raw) || '';
+          const [a, b] = pairFromRes;
+          if (/^w/i.test(resStr)) {
+            entry.explicitScores.set(team.id, Math.max(a, b));
+            if (oppTeam) entry.explicitScores.set(oppTeam.id, Math.min(a, b));
+          } else if (/^l/i.test(resStr)) {
+            entry.explicitScores.set(team.id, Math.min(a, b));
+            if (oppTeam) entry.explicitScores.set(oppTeam.id, Math.max(a, b));
+          }
+        }
+      }
+    }
+
+    // Finalize auto-created Games using explicit scores or summed player points
+    // and backfill opponentTeamId on box score lines when both teams were discovered via Game ID
+    for (const [gameId, entry] of autoGameMeta.entries()) {
+      const { game, pointsByTeam, explicitScores } = entry;
+      if (game.gameType === 'playoff' && !game.seriesId && game.homeTeamId !== game.awayTeamId) {
+        game.seriesId = findSeriesForTeams(game.seasonId, game.homeTeamId, game.awayTeamId)?.id || null;
+      }
+      const homeScore = Math.max(
+        0,
+        Math.min(300, Math.round(explicitScores.get(game.homeTeamId) ?? pointsByTeam.get(game.homeTeamId) ?? 0))
+      );
+      const awayScore = Math.max(
+        0,
+        Math.min(300, Math.round(explicitScores.get(game.awayTeamId) ?? pointsByTeam.get(game.awayTeamId) ?? 0))
+      );
+      game.homeScore = homeScore;
+      game.awayScore = awayScore;
+      game.winnerTeamId = homeScore >= awayScore ? game.homeTeamId : game.awayTeamId;
+      gamesMap.set(gameId, game);
+
+      if (game.homeTeamId !== game.awayTeamId) {
+        for (const st of playerGameStatsMap.values()) {
+          if (st.gameId === gameId && !st.opponentTeamId) {
+            st.opponentTeamId = st.teamId === game.homeTeamId ? game.awayTeamId : game.homeTeamId;
+          }
+        }
+      }
+    }
+  };
+
+  // --- FOCUSED MODE: Box Scores Only ---
+  if (importMode === 'box_scores') {
+    const gamesSheet = findSheetAny(workbook, 'Games', 'Game Log', 'Game Logs', 'Game Results');
+    if (gamesSheet) parseGamesSheet(gamesSheet);
+
+    const boxSheet =
+      findSheetAny(workbook, 'Box Scores', 'Box Score', 'Player Game Stats', 'Game Box Scores', 'Player Box Scores') ||
+      workbook.Sheets[workbook.SheetNames[0]];
+    if (boxSheet && boxSheet !== gamesSheet) {
+      parseBoxScoresSheet(boxSheet);
+    } else if (!gamesSheet) {
+      warnings.push('No readable Box Scores sheet found in the selected file.');
+    }
+
+    return {
+      fileName: file.name,
+      sheetsFound: workbook.SheetNames,
+      seasons: Array.from(seasonsMap.values()).sort((a, b) => a.seasonNumber - b.seasonNumber),
+      teams: Array.from(teamsMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      players: Array.from(playersMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      playerSeasonProfiles: [],
+      seasonStats: [],
+      playoffStats: [],
+      careerAverages: [],
+      standings: [],
+      accolades: [],
+      championships: [],
+      games: Array.from(gamesMap.values()),
+      playerGameStats: Array.from(playerGameStatsMap.values()),
+      warnings,
+      duplicatesSkipped,
+      rosterTargetSeasonId: opts.defaultSeasonId || existingSeasons[existingSeasons.length - 1]?.id || '',
+    };
+  }
+
+  // --- AUTO MODE: Parse all recognized sheets in the workbook ---
+  const standingsSheet = findSheetAny(workbook, 'Team Standings');
+  const statsSheet = findSheetAny(workbook, 'Season Stats');
+  const playoffStatsSheet = findSheetAny(workbook, 'Playoff Stats', 'Playoffs Stats', 'Postseason Stats');
+  const careerSheet = findSheetAny(workbook, 'Career Averages');
+  const rosterSheet = findSheetAny(workbook, 'Team Rosters');
+  const accoladesSheet = findSheetAny(workbook, 'Accolades');
+  const gamesSheet = findSheetAny(workbook, 'Games', 'Game Log', 'Game Logs', 'Game Results');
+  const boxScoresSheet = findSheetAny(
+    workbook,
+    'Box Scores',
+    'Box Score',
+    'Player Game Stats',
+    'Game Box Scores',
+    'Player Box Scores'
+  );
+
+  const hasAnyCoreSheet = Boolean(standingsSheet || statsSheet || careerSheet || rosterSheet || accoladesSheet);
+  const hasAnyPostseasonOrBoxSheet = Boolean(playoffStatsSheet || gamesSheet || boxScoresSheet);
+
   // 1. Parse Team Standings first (authoritative conference alignment & team codes)
-  const standingsSheet = findSheet(workbook, 'Team Standings');
   if (standingsSheet) {
-    const { rows } = readSheetRowsFromRow6(standingsSheet);
+    const { rows } = readSheetRowsSmart(standingsSheet, true);
     for (const row of rows) {
       const seasonLabel = cleanOptionalString(getCell(row, 'Season')?.raw);
       const teamName = cleanOptionalString(getCell(row, 'Team')?.raw);
@@ -239,11 +996,11 @@ export async function parseLeagueWorkbook(
       const confText = cleanOptionalString(getCell(row, 'Conference')?.raw);
       const conf: Conference = confText?.toLowerCase().includes('west') ? 'West' : 'East';
 
-      const seasonNumMatch = seasonLabel?.match(/2024/) ? 1 : seasonLabel?.match(/2025/) ? 2 : null;
+      const seasonNumMatch = inferSeasonNumberFromLabel(seasonLabel);
       const season = ensureSeason(seasonLabel, seasonNumMatch);
       const team = ensureTeam(teamName, code, conf);
 
-      const standingId = `${season.id}_${team.id}`;
+      const standingId = sanitizeDocId(`${season.id}_${team.id}`);
       if (standingsMap.has(standingId)) {
         duplicatesSkipped++;
         continue;
@@ -276,86 +1033,42 @@ export async function parseLeagueWorkbook(
         streak: cleanOptionalString(getCell(row, 'Streak')?.raw),
       });
     }
-  } else {
+  } else if (hasAnyCoreSheet || !hasAnyPostseasonOrBoxSheet) {
     warnings.push('Sheet "Team Standings" was not found in the workbook.');
   }
 
   // 2. Parse Season Stats
-  const statsSheet = findSheet(workbook, 'Season Stats');
   if (statsSheet) {
-    const { rows } = readSheetRowsFromRow6(statsSheet);
-    for (const row of rows) {
-      const playerName = cleanOptionalString(getCell(row, 'Player')?.raw);
-      const teamName = cleanOptionalString(getCell(row, 'Team')?.raw);
-      if (!playerName || !teamName) continue;
-
-      const seasonLabel = cleanOptionalString(getCell(row, 'Season')?.raw);
-      const seasonNum = parseOptionalNumber(getCell(row, 'Season #')?.raw);
-      const season = ensureSeason(seasonLabel, seasonNum);
-      const team = ensureTeam(teamName);
-      const player = ensurePlayer(playerName, team.id);
-
-      const statId = `${season.id}_${player.id}_${team.id}`;
-      if (seasonStatsMap.has(statId)) {
-        duplicatesSkipped++;
-        continue;
-      }
-
-      const fgCell = getCell(row, 'FG%');
-      const tpCell = getCell(row, '3P%');
-      const ftCell = getCell(row, 'FT%');
-
-      seasonStatsMap.set(statId, {
-        id: statId,
-        seasonId: season.id,
-        seasonLabel: season.label,
-        seasonNumber: season.seasonNumber,
-        playerId: player.id,
-        playerName: player.name,
-        teamId: team.id,
-        teamCode: team.code,
-        teamName: team.name,
-        gp: parseOptionalNumber(getCell(row, 'GP')?.raw),
-        gs: parseOptionalNumber(getCell(row, 'GS')?.raw),
-        mpg: parseOptionalNumber(getCell(row, 'MPG')?.raw),
-        ppg: parseOptionalNumber(getCell(row, 'PPG')?.raw),
-        orpg: parseOptionalNumber(getCell(row, 'ORPG')?.raw),
-        rpg: parseOptionalNumber(getCell(row, 'RPG')?.raw),
-        apg: parseOptionalNumber(getCell(row, 'APG')?.raw),
-        spg: parseOptionalNumber(getCell(row, 'SPG')?.raw),
-        bpg: parseOptionalNumber(getCell(row, 'BPG')?.raw),
-        topg: parseOptionalNumber(getCell(row, 'TOPG')?.raw),
-        fgPct: parsePercentageCell(fgCell?.raw, fgCell?.formatted, fgCell?.numFmt),
-        threePct: parsePercentageCell(tpCell?.raw, tpCell?.formatted, tpCell?.numFmt),
-        ftPct: parsePercentageCell(ftCell?.raw, ftCell?.formatted, ftCell?.numFmt),
-        totalPts: null,
-        totalReb: null,
-        totalAst: null,
-        totalStl: null,
-        totalBlk: null,
-        totalTov: null,
-      });
-    }
-  } else {
+    parseSeasonStatSheetInto(statsSheet, seasonStatsMap);
+  } else if (hasAnyCoreSheet || !hasAnyPostseasonOrBoxSheet) {
     warnings.push('Sheet "Season Stats" was not found in the workbook.');
+  }
+
+  // 2b. Parse Playoff Stats
+  if (playoffStatsSheet) {
+    parseSeasonStatSheetInto(playoffStatsSheet, playoffStatsMap);
   }
 
   // Determine latest season for Team Rosters snapshot
   const sortedSeasons = Array.from(seasonsMap.values()).sort((a, b) => a.seasonNumber - b.seasonNumber);
-  if (sortedSeasons.length > 0) {
+  if (sortedSeasons.length > 0 && existingSeasons.length === 0) {
     sortedSeasons.forEach((s, idx) => {
       s.isCurrent = idx === sortedSeasons.length - 1;
       s.status = s.isCurrent ? 'active' : 'completed';
     });
   }
-  const latestSeason = sortedSeasons[sortedSeasons.length - 1] ?? ensureSeason('2025–26', 2);
+  const latestSeason =
+    sortedSeasons[sortedSeasons.length - 1] ??
+    existingSeasons[existingSeasons.length - 1] ??
+    ensureSeason('2025–26', 2);
   const rosterTargetSeason =
-    (rosterSeasonOverride && seasonsMap.get(rosterSeasonOverride)) || latestSeason;
+    (opts.rosterSeasonOverride &&
+      (seasonsMap.get(opts.rosterSeasonOverride) || existingSeasonById.get(opts.rosterSeasonOverride))) ||
+    latestSeason;
 
   // 3. Parse Career Averages
-  const careerSheet = findSheet(workbook, 'Career Averages');
   if (careerSheet) {
-    const { rows } = readSheetRowsFromRow6(careerSheet);
+    const { rows } = readSheetRowsSmart(careerSheet, true);
     for (const row of rows) {
       const playerName = cleanOptionalString(getCell(row, 'Player')?.raw);
       if (!playerName) continue;
@@ -392,14 +1105,13 @@ export async function parseLeagueWorkbook(
         mpg: parseOptionalNumber(getCell(row, 'MPG')?.raw),
       });
     }
-  } else {
+  } else if (hasAnyCoreSheet || !hasAnyPostseasonOrBoxSheet) {
     warnings.push('Sheet "Career Averages" was not found in the workbook.');
   }
 
   // 4. Parse Team Rosters
-  const rosterSheet = findSheet(workbook, 'Team Rosters');
   if (rosterSheet) {
-    const { rows } = readSheetRowsFromRow6(rosterSheet);
+    const { rows } = readSheetRowsSmart(rosterSheet, true);
     for (const row of rows) {
       const playerName = cleanOptionalString(getCell(row, 'Player')?.raw);
       const teamName = cleanOptionalString(getCell(row, 'Team')?.raw);
@@ -421,7 +1133,6 @@ export async function parseLeagueWorkbook(
       const personality = cleanOptionalString(getCell(row, 'Personality')?.raw);
       const awardHistoryText = cleanOptionalString(getCell(row, 'Award history')?.raw);
 
-      // Update current permanent profile
       player.currentTeamId = team.id;
       if (jersey !== null) player.jerseyNumber = jersey;
       if (primaryPos !== null) player.primaryPos = primaryPos;
@@ -435,7 +1146,7 @@ export async function parseLeagueWorkbook(
       if (draft !== null) player.draft = draft;
       if (personality !== null) player.personality = personality;
 
-      const profileId = `${rosterTargetSeason.id}_${player.id}`;
+      const profileId = sanitizeDocId(`${rosterTargetSeason.id}_${player.id}`);
       if (profilesMap.has(profileId)) {
         duplicatesSkipped++;
         continue;
@@ -465,20 +1176,18 @@ export async function parseLeagueWorkbook(
         awardHistoryText,
       });
     }
-  } else {
+  } else if (hasAnyCoreSheet || !hasAnyPostseasonOrBoxSheet) {
     warnings.push('Sheet "Team Rosters" was not found in the workbook.');
   }
 
   // 5. Parse Accolades
-  const accoladesSheet = findSheet(workbook, 'Accolades');
   if (accoladesSheet) {
-    const { rows } = readSheetRowsFromRow6(accoladesSheet);
+    const { rows } = readSheetRowsSmart(accoladesSheet, true);
     for (const row of rows) {
       const playerName = cleanOptionalString(getCell(row, 'Player')?.raw);
       const award = cleanOptionalString(getCell(row, 'Award')?.raw);
       if (!playerName || !award) continue;
 
-      // Exclude All-Rookie team selections per requirements
       if (isAllRookieAward(award)) continue;
 
       const teamName = cleanOptionalString(getCell(row, 'Team')?.raw);
@@ -490,7 +1199,7 @@ export async function parseLeagueWorkbook(
       const team = teamName ? ensureTeam(teamName) : null;
       const player = ensurePlayer(playerName, team?.id ?? null);
 
-      const accId = slugifyId(`${season.id}_${player.id}_${award}_${awardYear || ''}`);
+      const accId = sanitizeDocId(`${season.id}_${player.id}_${award}_${awardYear || ''}`);
       if (accoladesMap.has(accId)) {
         duplicatesSkipped++;
         continue;
@@ -509,7 +1218,6 @@ export async function parseLeagueWorkbook(
         seasonNumber: season.seasonNumber,
       });
 
-      // Sync championship summary when Finals MVP or NBA Champion is present
       const awardLow = award.toLowerCase();
       if ((awardLow.includes('champion') || awardLow.includes('finals mvp')) && team) {
         const existingChamp = champsMap.get(season.id) ?? {
@@ -538,9 +1246,13 @@ export async function parseLeagueWorkbook(
         champsMap.set(season.id, existingChamp);
       }
     }
-  } else {
+  } else if (hasAnyCoreSheet || !hasAnyPostseasonOrBoxSheet) {
     warnings.push('Sheet "Accolades" was not found in the workbook.');
   }
+
+  // 6. Parse Games & Box Scores
+  if (gamesSheet) parseGamesSheet(gamesSheet);
+  if (boxScoresSheet) parseBoxScoresSheet(boxScoresSheet);
 
   return {
     fileName: file.name,
@@ -550,12 +1262,98 @@ export async function parseLeagueWorkbook(
     players: Array.from(playersMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
     playerSeasonProfiles: Array.from(profilesMap.values()),
     seasonStats: Array.from(seasonStatsMap.values()),
+    playoffStats: Array.from(playoffStatsMap.values()),
     careerAverages: Array.from(careerMap.values()),
     standings: Array.from(standingsMap.values()),
     accolades: Array.from(accoladesMap.values()),
     championships: Array.from(champsMap.values()),
+    games: Array.from(gamesMap.values()),
+    playerGameStats: Array.from(playerGameStatsMap.values()),
     warnings,
     duplicatesSkipped,
     rosterTargetSeasonId: rosterTargetSeason.id,
   };
+}
+
+export function downloadPlayoffBoxScoreTemplate(): void {
+  const wb = XLSX.utils.book_new();
+
+  const playoffStatsSample = [
+    {
+      Season: '2026–27',
+      'Season #': 3,
+      Team: 'CHA',
+      Player: "De'Andre Pearloski",
+      GP: 12,
+      GS: 12,
+      MPG: 38.4,
+      PPG: 31.2,
+      ORPG: 1.8,
+      RPG: 9.4,
+      APG: 7.1,
+      SPG: 2.0,
+      BPG: 1.2,
+      TOPG: 2.9,
+      'FG%': 52.4,
+      '3P%': 38.9,
+      'FT%': 84.5,
+    },
+  ];
+  const wsPlayoffs = XLSX.utils.json_to_sheet(playoffStatsSample);
+  XLSX.utils.book_append_sheet(wb, wsPlayoffs, 'Playoff Stats');
+
+  const gamesSample = [
+    {
+      'Game ID': '2027-finals-g1',
+      Season: '2026–27',
+      'Game Type': 'playoff',
+      Date: '2027-06-10',
+      'Game #': 1,
+      'Away Team': 'CLE',
+      'Away Score': 108,
+      'Home Team': 'GSW',
+      'Home Score': 114,
+      Notes: 'Finals Game 1',
+      'YouTube URL': '',
+    },
+  ];
+  const wsGames = XLSX.utils.json_to_sheet(gamesSample);
+  XLSX.utils.book_append_sheet(wb, wsGames, 'Games');
+
+  const boxScoreSample = [
+    {
+      'Game ID': '2027-finals-g1',
+      Season: '2026–27',
+      'Game Type': 'playoff',
+      Date: '2027-06-10',
+      'Game #': 1,
+      Team: 'GSW',
+      Opponent: 'CLE',
+      'Home/Away': 'Home',
+      'Team Score': 114,
+      'Opp Score': 108,
+      Player: 'Tung Tung Tung Sahur',
+      Starter: 'Yes',
+      MIN: 39,
+      PTS: 34,
+      OREB: 2,
+      DREB: 9,
+      REB: 11,
+      AST: 8,
+      STL: 2,
+      BLK: 1,
+      TOV: 3,
+      PF: 2,
+      FGM: 13,
+      FGA: 24,
+      '3PM': 4,
+      '3PA': 9,
+      FTM: 4,
+      FTA: 5,
+    },
+  ];
+  const wsBox = XLSX.utils.json_to_sheet(boxScoreSample);
+  XLSX.utils.book_append_sheet(wb, wsBox, 'Box Scores');
+
+  XLSX.writeFile(wb, 'playoff-stats-and-box-scores-template.xlsx');
 }

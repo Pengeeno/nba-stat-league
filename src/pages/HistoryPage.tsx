@@ -12,6 +12,9 @@ export const HistoryPage: React.FC = () => {
     seasonStats,
     standings,
     playerGameStats,
+    playoffSeries,
+    games,
+    teamById,
     navigate,
   } = useLeague();
 
@@ -106,18 +109,75 @@ export const HistoryPage: React.FC = () => {
                   (a) => a.seasonId === s.id && classifyAwardCategory(a.award) === 'MVP'
                 );
                 const champ = championships.find((c) => c.seasonId === s.id);
+                const finalsSeries = playoffSeries.find(
+                  (ps) => ps.seasonId === s.id && (ps.conference === 'Finals' || ps.round === 4)
+                );
                 return (
                   <tr key={s.id} className="hover:bg-white/5">
-                    <td className="py-2.5 pl-4 pr-2 font-semibold text-white">{s.label}</td>
+                    <td className="py-2.5 pl-4 pr-2 font-semibold text-white">
+                      <button
+                        type="button"
+                        onClick={() => navigate({ page: 'standings', seasonId: s.id })}
+                        className="hover:text-orange-400 transition-colors text-left"
+                      >
+                        {s.label}
+                      </button>
+                    </td>
                     <td className="py-2.5 px-2 text-slate-300">
-                      {topTeam ? `${topTeam.teamName} (${topTeam.wins}-${topTeam.losses})` : '—'}
+                      {topTeam ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ page: 'teams', teamId: topTeam.teamId, seasonId: s.id })}
+                          className="hover:text-orange-400 transition-colors text-left"
+                        >
+                          {topTeam.teamName} ({topTeam.wins}-{topTeam.losses})
+                        </button>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="py-2.5 px-2 text-slate-200">
-                      {topScorer ? `${topScorer.playerName} (${fmtStat(topScorer.ppg)} PPG)` : '—'}
+                      {topScorer ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ page: 'players', playerId: topScorer.playerId, tab: 'regular' })}
+                          className="hover:text-orange-400 transition-colors text-left"
+                        >
+                          {topScorer.playerName} ({fmtStat(topScorer.ppg)} PPG)
+                        </button>
+                      ) : (
+                        '—'
+                      )}
                     </td>
-                    <td className="py-2.5 px-2 text-slate-200">{mvp?.playerName || '—'}</td>
+                    <td className="py-2.5 px-2 text-slate-200">
+                      {mvp ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ page: 'players', playerId: mvp.playerId, tab: 'awards' })}
+                          className="hover:text-orange-400 transition-colors text-left font-medium"
+                        >
+                          {mvp.playerName}
+                        </button>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td className="py-2.5 pl-2 pr-4 text-amber-400 font-medium">
-                      {champ?.championTeamName || '—'}
+                      {champ?.championTeamName ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            finalsSeries
+                              ? navigate({ page: 'playoffs', seasonId: s.id, seriesId: finalsSeries.id })
+                              : navigate({ page: 'teams', teamId: champ.championTeamId, seasonId: s.id })
+                          }
+                          className="hover:text-amber-300 transition-colors text-left"
+                        >
+                          {champ.championTeamName}
+                        </button>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                   </tr>
                 );
@@ -177,15 +237,23 @@ export const HistoryPage: React.FC = () => {
               <div key={item.cat} className="px-4 py-3 flex items-center justify-between">
                 <span className="text-slate-400">{item.cat}</span>
                 {item.row ? (
-                  <button
-                    type="button"
-                    onClick={() => navigate({ page: 'players', playerId: item.row.playerId })}
-                    className="text-right hover:text-orange-400"
-                  >
-                    <span className="font-semibold text-white mr-2">{item.row.playerName}</span>
-                    <span className="text-slate-400 mr-2">({item.row.seasonLabel})</span>
+                  <div className="text-right flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate({ page: 'players', playerId: item.row.playerId, tab: 'regular' })}
+                      className="font-semibold text-white hover:text-orange-400 transition-colors"
+                    >
+                      {item.row.playerName}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate({ page: 'standings', seasonId: item.row.seasonId })}
+                      className="text-slate-400 hover:text-orange-400 transition-colors"
+                    >
+                      ({item.row.seasonLabel})
+                    </button>
                     <span className="font-mono-num font-bold text-orange-400">{item.val}</span>
-                  </button>
+                  </div>
                 ) : (
                   <span className="text-slate-500">—</span>
                 )}
@@ -203,7 +271,7 @@ export const HistoryPage: React.FC = () => {
               <button
                 key={st.id}
                 type="button"
-                onClick={() => navigate({ page: 'teams', teamId: st.teamId })}
+                onClick={() => navigate({ page: 'teams', teamId: st.teamId, seasonId: st.seasonId })}
                 className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/5 text-left"
               >
                 <span className="text-slate-100">
@@ -230,15 +298,40 @@ export const HistoryPage: React.FC = () => {
           ) : (
             <div className="divide-y divide-white/5 text-xs">
               {mvpHistory.map((m) => (
-                <button
+                <div
                   key={m.id}
-                  type="button"
-                  onClick={() => navigate({ page: 'players', playerId: m.playerId })}
-                  className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/5 text-left"
+                  onClick={() => navigate({ page: 'players', playerId: m.playerId, tab: 'awards' })}
+                  className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/5 text-left cursor-pointer"
                 >
-                  <span className="font-medium text-white">{m.playerName}</span>
-                  <span className="text-slate-400">{m.teamName} · {m.seasonLabel || m.awardYear}</span>
-                </button>
+                  <span className="font-medium text-white hover:text-orange-400 transition-colors">{m.playerName}</span>
+                  <span className="text-slate-400 flex items-center gap-1.5">
+                    {m.teamId ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate({ page: 'teams', teamId: m.teamId!, seasonId: m.seasonId });
+                        }}
+                        className="hover:text-orange-400 transition-colors"
+                      >
+                        {m.teamName}
+                      </button>
+                    ) : (
+                      <span>{m.teamName}</span>
+                    )}
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate({ page: 'awards', seasonId: m.seasonId });
+                      }}
+                      className="hover:text-orange-400 transition-colors"
+                    >
+                      {m.seasonLabel || m.awardYear}
+                    </button>
+                  </span>
+                </div>
               ))}
             </div>
           )}
@@ -254,12 +347,50 @@ export const HistoryPage: React.FC = () => {
             </div>
           ) : (
             <div className="divide-y divide-white/5 text-xs">
-              {singleGameRecords.pts.map((g) => (
-                <div key={g.id} className="px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-100">{g.playerName || g.playerId}</span>
-                  <span className="font-mono-num font-bold text-orange-400">{g.pts} PTS</span>
-                </div>
-              ))}
+              {singleGameRecords.pts.map((g) => {
+                const matchedGame = games.find((gm) => gm.id === g.gameId);
+                const opp = g.opponentTeamId ? teamById.get(g.opponentTeamId) : undefined;
+                return (
+                  <div key={g.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => navigate({ page: 'players', playerId: g.playerId, tab: 'gamelogs' })}
+                        className="text-slate-100 hover:text-orange-400 font-medium transition-colors truncate"
+                      >
+                        {g.playerName || g.playerId}
+                      </button>
+                      {matchedGame && matchedGame.gameType === 'playoff' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate({
+                              page: 'playoffs',
+                              seasonId: matchedGame.seasonId,
+                              seriesId: matchedGame.seriesId || undefined,
+                              gameId: matchedGame.id,
+                            })
+                          }
+                          className="text-[11px] font-mono-num text-amber-300 hover:text-amber-200 underline underline-offset-2 shrink-0"
+                        >
+                          PO {matchedGame.awayScore}–{matchedGame.homeScore}
+                        </button>
+                      ) : g.opponentTeamId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate({ page: 'teams', teamId: g.opponentTeamId!, seasonId: g.seasonId })
+                          }
+                          className="text-[11px] text-slate-400 hover:text-orange-400 transition-colors shrink-0"
+                        >
+                          vs {opp?.code || g.opponentTeamId}
+                        </button>
+                      ) : null}
+                    </div>
+                    <span className="font-mono-num font-bold text-orange-400 shrink-0">{g.pts} PTS</span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

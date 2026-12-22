@@ -14,14 +14,18 @@ import { useLeague } from '../context/LeagueContext';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { EmptyState } from '../components/UIPrimitives';
 import { fmtPct, fmtStat, isAllRookieAward } from '../lib/formatters';
+import { mergePlayoffStatsWithBoxScores } from '../lib/playoffStats';
 
 const SERIES_COLORS = ['#F97316', '#38BDF8', '#10B981', '#A78BFA'];
 
 export const ComparePage: React.FC = () => {
   const {
     players,
+    teams,
     seasonStats,
     playoffStats,
+    playerGameStats,
+    games,
     careerAverages,
     accolades,
     seasons,
@@ -65,10 +69,18 @@ export const ComparePage: React.FC = () => {
   }, [players, activeIds, addSearch]);
 
   const comparisonRows = useMemo(() => {
+    const cleanPlayoffs = mergePlayoffStatsWithBoxScores({
+      playoffStats,
+      seasonStats,
+      playerGameStats,
+      games,
+      seasons,
+      teams,
+    });
     return selectedPlayers.map((p, idx) => {
       const career = careerAverages.find((c) => c.playerId === p.id);
       const reg = seasonStats.find((s) => s.playerId === p.id && s.seasonId === activeSeasonId);
-      const po = playoffStats.find((s) => s.playerId === p.id && s.seasonId === activeSeasonId);
+      const po = cleanPlayoffs.find((s) => s.playerId === p.id && s.seasonId === activeSeasonId);
       const stat = scope === 'career' ? career : scope === 'regular' ? reg : po;
       const pAcc = accolades.filter((a) => a.playerId === p.id && !isAllRookieAward(a.award));
       const champs = pAcc.filter((a) => a.award.toLowerCase().includes('champion')).length;
@@ -85,7 +97,20 @@ export const ComparePage: React.FC = () => {
           .sort((a, b) => a.seasonNumber - b.seasonNumber),
       };
     });
-  }, [selectedPlayers, careerAverages, seasonStats, playoffStats, accolades, scope, activeSeasonId, teamById]);
+  }, [
+    selectedPlayers,
+    careerAverages,
+    seasonStats,
+    playoffStats,
+    playerGameStats,
+    games,
+    seasons,
+    teams,
+    accolades,
+    scope,
+    activeSeasonId,
+    teamById,
+  ]);
 
   const chartData = useMemo(() => {
     const metrics = [

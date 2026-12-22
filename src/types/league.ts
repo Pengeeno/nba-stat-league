@@ -306,15 +306,24 @@ export interface ImportLog {
   summary: string;
 }
 
+export type PlayerProfileTab =
+  | 'overview'
+  | 'regular'
+  | 'playoffs'
+  | 'career'
+  | 'awards'
+  | 'gamelogs'
+  | 'highs';
+
 export type PageRoute =
   | { page: 'overview' }
-  | { page: 'players'; playerId?: string }
-  | { page: 'teams'; teamId?: string }
-  | { page: 'standings' }
+  | { page: 'players'; playerId?: string; tab?: PlayerProfileTab }
+  | { page: 'teams'; teamId?: string; seasonId?: string }
+  | { page: 'standings'; seasonId?: string }
   | { page: 'leaders' }
-  | { page: 'awards' }
-  | { page: 'playoffs' }
-  | { page: 'nbacup' }
+  | { page: 'awards'; seasonId?: string }
+  | { page: 'playoffs'; seasonId?: string; seriesId?: string; gameId?: string }
+  | { page: 'nbacup'; seasonId?: string }
   | { page: 'compare' }
   | { page: 'history' }
   | { page: 'admin' };

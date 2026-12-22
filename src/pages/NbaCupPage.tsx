@@ -13,6 +13,7 @@ import {
 import { useLeague, type NbaCupGame } from '../context/LeagueContext';
 import { TeamLogo } from '../components/TeamLogo';
 import { removeDocument, saveDocument } from '../lib/firestoreService';
+import { slugifyId } from '../data/franchises';
 import { parseOptionalNumber } from '../lib/formatters';
 import { parseYouTubeUrl } from '../lib/youtube';
 import type { NbaCup } from '../types/league';
@@ -753,7 +754,9 @@ export const NbaCupPage: React.FC = () => {
                 {activeCup.championTeamId ? (
                   <button
                     type="button"
-                    onClick={() => navigate({ page: 'teams', teamId: activeCup.championTeamId! })}
+                    onClick={() =>
+                      navigate({ page: 'teams', teamId: activeCup.championTeamId!, seasonId: activeCup.seasonId })
+                    }
                     className="font-display text-2xl font-bold text-white hover:text-amber-400 transition-colors"
                   >
                     {activeCup.championTeamName}
@@ -763,7 +766,24 @@ export const NbaCupPage: React.FC = () => {
                 )}
                 {activeCup.runnerUpTeamName && (
                   <span className="text-xs text-slate-300 font-mono-num">
-                    def. {activeCup.runnerUpTeamName}
+                    def.{' '}
+                    {activeCup.runnerUpTeamId ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            page: 'teams',
+                            teamId: activeCup.runnerUpTeamId!,
+                            seasonId: activeCup.seasonId,
+                          })
+                        }
+                        className="hover:text-amber-400 transition-colors underline underline-offset-2 decoration-white/20"
+                      >
+                        {activeCup.runnerUpTeamName}
+                      </button>
+                    ) : (
+                      activeCup.runnerUpTeamName
+                    )}
                     {activeCup.championshipScore ? `, ${activeCup.championshipScore}` : ''}
                   </span>
                 )}
@@ -772,7 +792,18 @@ export const NbaCupPage: React.FC = () => {
                 {activeCup.mvpPlayerName && (
                   <span>
                     Cup MVP:{' '}
-                    <strong className="text-slate-100 font-medium">{activeCup.mvpPlayerName}</strong>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate({
+                          page: 'players',
+                          playerId: activeCup.mvpPlayerId || slugifyId(activeCup.mvpPlayerName!),
+                        })
+                      }
+                      className="text-slate-100 font-medium hover:text-amber-400 transition-colors"
+                    >
+                      {activeCup.mvpPlayerName}
+                    </button>
                   </span>
                 )}
                 {activeCup.location && <span>{activeCup.location}</span>}
@@ -945,8 +976,34 @@ export const NbaCupPage: React.FC = () => {
                   {selectedKnockoutGame?.teamAId && selectedKnockoutGame?.teamBId && (
                     <span className="text-slate-300 font-normal">
                       {' '}
-                      — {teamById.get(selectedKnockoutGame.teamAId)?.name || selectedKnockoutGame.teamAId} vs{' '}
-                      {teamById.get(selectedKnockoutGame.teamBId)?.name || selectedKnockoutGame.teamBId}
+                      —{' '}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            page: 'teams',
+                            teamId: selectedKnockoutGame.teamAId!,
+                            seasonId: activeSeasonId || undefined,
+                          })
+                        }
+                        className="hover:text-amber-400 transition-colors underline underline-offset-2 decoration-white/20"
+                      >
+                        {teamById.get(selectedKnockoutGame.teamAId)?.name || selectedKnockoutGame.teamAId}
+                      </button>{' '}
+                      vs{' '}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            page: 'teams',
+                            teamId: selectedKnockoutGame.teamBId!,
+                            seasonId: activeSeasonId || undefined,
+                          })
+                        }
+                        className="hover:text-amber-400 transition-colors underline underline-offset-2 decoration-white/20"
+                      >
+                        {teamById.get(selectedKnockoutGame.teamBId)?.name || selectedKnockoutGame.teamBId}
+                      </button>
                     </span>
                   )}
                 </h3>
@@ -1287,7 +1344,9 @@ export const NbaCupPage: React.FC = () => {
                         return (
                           <tr
                             key={r.teamId}
-                            onClick={() => navigate({ page: 'teams', teamId: r.teamId })}
+                            onClick={() =>
+                              navigate({ page: 'teams', teamId: r.teamId, seasonId: activeSeasonId || undefined })
+                            }
                             className="hover:bg-white/5 cursor-pointer"
                           >
                             <td className="py-2 pl-4 pr-2 font-sans">
@@ -1398,9 +1457,36 @@ export const NbaCupPage: React.FC = () => {
                           <span>Watch</span>
                         </button>
                       )}
-                      <span className="font-mono-num font-semibold text-white">
-                        {teamById.get(g.teamAId || '')?.code || 'TBD'} {g.scoreA ?? '—'} –{' '}
-                        {g.scoreB ?? '—'} {teamById.get(g.teamBId || '')?.code || 'TBD'}
+                      <span className="font-mono-num font-semibold text-white flex items-center gap-1.5">
+                        {g.teamAId ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate({ page: 'teams', teamId: g.teamAId!, seasonId: g.seasonId })
+                            }
+                            className="hover:text-amber-400 transition-colors"
+                          >
+                            {teamById.get(g.teamAId)?.code || g.teamAId}
+                          </button>
+                        ) : (
+                          <span>TBD</span>
+                        )}
+                        <span>
+                          {g.scoreA ?? '—'} – {g.scoreB ?? '—'}
+                        </span>
+                        {g.teamBId ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate({ page: 'teams', teamId: g.teamBId!, seasonId: g.seasonId })
+                            }
+                            className="hover:text-amber-400 transition-colors"
+                          >
+                            {teamById.get(g.teamBId)?.code || g.teamBId}
+                          </button>
+                        ) : (
+                          <span>TBD</span>
+                        )}
                       </span>
                       {isAdmin && (
                         <button
@@ -1458,20 +1544,49 @@ export const NbaCupPage: React.FC = () => {
                       <td className="py-2.5 pl-4 pr-2 font-medium text-slate-100">{cup.seasonLabel}</td>
                       <td className="py-2.5 px-2">
                         {cup.championTeamId ? (
-                          <div className="flex items-center gap-2 font-semibold text-amber-400">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate({
+                                page: 'teams',
+                                teamId: cup.championTeamId!,
+                                seasonId: cup.seasonId,
+                              });
+                            }}
+                            className="flex items-center gap-2 font-semibold text-amber-400 hover:text-amber-300 transition-colors text-left"
+                          >
                             <TeamLogo team={cTeam} size="xs" />
                             <span>{cup.championTeamName}</span>
-                          </div>
+                          </button>
                         ) : (
                           'TBD'
                         )}
                       </td>
                       <td className="py-2.5 px-2 text-slate-300">
                         {cup.runnerUpTeamName ? (
-                          <div className="flex items-center gap-2">
-                            <TeamLogo team={rTeam} size="xs" />
-                            <span>{cup.runnerUpTeamName}</span>
-                          </div>
+                          cup.runnerUpTeamId ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate({
+                                  page: 'teams',
+                                  teamId: cup.runnerUpTeamId!,
+                                  seasonId: cup.seasonId,
+                                });
+                              }}
+                              className="flex items-center gap-2 hover:text-amber-400 transition-colors text-left"
+                            >
+                              <TeamLogo team={rTeam} size="xs" />
+                              <span>{cup.runnerUpTeamName}</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <TeamLogo team={rTeam} size="xs" />
+                              <span>{cup.runnerUpTeamName}</span>
+                            </div>
+                          )
                         ) : (
                           '—'
                         )}
@@ -1479,7 +1594,25 @@ export const NbaCupPage: React.FC = () => {
                       <td className="py-2.5 px-2 text-right font-mono-num text-slate-200">
                         {cup.championshipScore || '—'}
                       </td>
-                      <td className="py-2.5 px-2 text-slate-200">{cup.mvpPlayerName || '—'}</td>
+                      <td className="py-2.5 px-2 text-slate-200">
+                        {cup.mvpPlayerName ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate({
+                                page: 'players',
+                                playerId: cup.mvpPlayerId || slugifyId(cup.mvpPlayerName!),
+                              });
+                            }}
+                            className="hover:text-amber-400 transition-colors text-left"
+                          >
+                            {cup.mvpPlayerName}
+                          </button>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                       <td className="py-2.5 pl-2 pr-4 text-right">
                         {parsed ? (
                           <a

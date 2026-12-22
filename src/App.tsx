@@ -46,9 +46,9 @@ function LeagueRouter() {
     case 'overview':
       return <OverviewPage />;
     case 'players':
-      return <PlayersPage initialPlayerId={route.playerId} />;
+      return <PlayersPage initialPlayerId={route.playerId} initialTab={route.tab} />;
     case 'teams':
-      return <TeamsPage initialTeamId={route.teamId} />;
+      return <TeamsPage initialTeamId={route.teamId} initialSeasonId={route.seasonId} />;
     case 'standings':
       return <StandingsPage />;
     case 'leaders':
@@ -56,7 +56,13 @@ function LeagueRouter() {
     case 'awards':
       return <AwardsPage />;
     case 'playoffs':
-      return <PlayoffsPage />;
+      return (
+        <PlayoffsPage
+          initialSeasonId={route.seasonId}
+          initialSeriesId={route.seriesId}
+          initialGameId={route.gameId}
+        />
+      );
     case 'nbacup':
       return <NbaCupPage />;
     case 'compare':

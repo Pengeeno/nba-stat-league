@@ -14,7 +14,11 @@ import {
   Video,
 } from 'lucide-react';
 import { useLeague } from '../context/LeagueContext';
-import { parseLeagueWorkbook, type ParsedWorkbookPreview } from '../lib/excelImporter';
+import {
+  downloadPlayoffBoxScoreTemplate,
+  parseLeagueWorkbook,
+  type ParsedWorkbookPreview,
+} from '../lib/excelImporter';
 import {
   commitBatchOperations,
   fetchImportLogs,
@@ -28,6 +32,7 @@ import { buildTeamFromImport, FRANCHISE_CATALOG, slugifyId } from '../data/franc
 import { parseOptionalNumber } from '../lib/formatters';
 import { parseYouTubeUrl } from '../lib/youtube';
 import { buildMergeTeamBatchOps, detectDuplicateTeamGroups } from '../lib/mergeDuplicateTeams';
+import { findDuplicatePlayoffStatIds } from '../lib/playoffStats';
 import {
   buildHistoricalPlayoffBatchOps,
   getMissingHistoricalPlayoffSeasonLabels,
@@ -36,6 +41,10 @@ import {
   build2026StandingsBatchOps,
   is2026StandingsMissingInFirestore,
 } from '../data/standings2026_27';
+import {
+  build2026AwardsBatchOps,
+  is2026AwardsMissingInFirestore,
+} from '../data/awards2026_27';
 import type { ImportLog, Season, SeasonStat, TeamStanding } from '../types/league';
 
 type AdminTab =
@@ -82,6 +91,9 @@ export const AdminPage: React.FC = () => {
 
   // Importer state
   const [importFile, setImportFile] = useState<File | null>(null);
+  const [importMode, setImportMode] = useState<'auto' | 'playoff_stats' | 'box_scores'>('auto');
+  const [importDefaultSeasonId, setImportDefaultSeasonId] = useState<string>('');
+  const [importDefaultGameType, setImportDefaultGameType] = useState<'playoff' | 'regular'>('playoff');
   const [rosterSeasonOverride, setRosterSeasonOverride] = useState<string>('');
   const [preview, setPreview] = useState<ParsedWorkbookPreview | null>(null);
   const [parsing, setParsing] = useState(false);
@@ -183,6 +195,7 @@ export const AdminPage: React.FC = () => {
 
   // Game form
   const [gmEditId, setGmEditId] = useState('');
+  const [gmCustomId, setGmCustomId] = useState('');
   const [gmSeasonId, setGmSeasonId] = useState('');
   const [gmType, setGmType] = useState<'regular' | 'playoff'>('playoff');
   const [gmSeriesId, setGmSeriesId] = useState('');
@@ -212,6 +225,7 @@ export const AdminPage: React.FC = () => {
   const [addingPresetTeam, setAddingPresetTeam] = useState<string | null>(null);
   const [syncingPlayoffs, setSyncingPlayoffs] = useState(false);
   const [syncingStandings2026, setSyncingStandings2026] = useState(false);
+  const [syncingAwards2026, setSyncingAwards2026] = useState(false);
 
   const duplicatePlans = useMemo(() => detectDuplicateTeamGroups(teams), [teams]);
   const missingHistoricalPlayoffs = useMemo(
@@ -220,6 +234,10 @@ export const AdminPage: React.FC = () => {
   );
   const missing2026Standings = useMemo(
     () => is2026StandingsMissingInFirestore(firestoreDataset),
+    [firestoreDataset]
+  );
+  const missing2026Awards = useMemo(
+    () => is2026AwardsMissingInFirestore(firestoreDataset),
     [firestoreDataset]
   );
   const missingCatalogFranchises = useMemo(() => {
@@ -284,14 +302,30 @@ export const AdminPage: React.FC = () => {
     setStatusMsg({ type, text });
   };
 
-  const handleFileSelect = async (file: File, targetSeasonOverride?: string) => {
+  const handleFileSelect = async (
+    file: File,
+    opts?: {
+      targetSeasonOverride?: string;
+      mode?: 'auto' | 'playoff_stats' | 'box_scores';
+      defaultSeasonId?: string;
+      defaultGameType?: 'playoff' | 'regular';
+    }
+  ) => {
     setImportFile(file);
     setParsing(true);
     setStatusMsg(null);
     try {
-      const parsed = await parseLeagueWorkbook(file, targetSeasonOverride || rosterSeasonOverride || undefined);
+      const parsed = await parseLeagueWorkbook(file, {
+        rosterSeasonOverride: opts?.targetSeasonOverride ?? (rosterSeasonOverride || undefined),
+        importMode: opts?.mode ?? importMode,
+        defaultSeasonId: opts?.defaultSeasonId ?? (importDefaultSeasonId || seasons[seasons.length - 1]?.id || undefined),
+        defaultGameType: opts?.defaultGameType ?? importDefaultGameType,
+        existing: { seasons, teams, players, playoffSeries, games },
+      });
       setPreview(parsed);
-      setRosterSeasonOverride(parsed.rosterTargetSeasonId);
+      if (parsed.rosterTargetSeasonId) {
+        setRosterSeasonOverride(parsed.rosterTargetSeasonId);
+      }
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to parse workbook');
       setPreview(null);
@@ -323,6 +357,9 @@ export const AdminPage: React.FC = () => {
       for (const st of preview.seasonStats) {
         ops.push({ collection: 'seasonStats', id: st.id, data: { ...st } });
       }
+      for (const pst of preview.playoffStats) {
+        ops.push({ collection: 'playoffStats', id: pst.id, data: { ...pst } });
+      }
       for (const ca of preview.careerAverages) {
         ops.push({ collection: 'careerAverages', id: ca.id, data: { ...ca } });
       }
@@ -335,11 +372,28 @@ export const AdminPage: React.FC = () => {
       for (const ch of preview.championships) {
         ops.push({ collection: 'championships', id: ch.id, data: { ...ch } });
       }
+      for (const gm of preview.games) {
+        ops.push({ collection: 'games', id: gm.id, data: { ...gm } });
+      }
+      for (const pgs of preview.playerGameStats) {
+        ops.push({ collection: 'playerGameStats', id: pgs.id, data: { ...pgs } });
+      }
 
       setCommitProgress({ done: 0, total: ops.length });
       await commitBatchOperations(ops, (done, total) => setCommitProgress({ done, total }));
 
-      const summary = `${preview.teams.length} teams, ${preview.players.length} players, ${preview.seasonStats.length} stats, ${preview.careerAverages.length} career, ${preview.accolades.length} accolades, ${preview.standings.length} standings`;
+      const parts = [
+        preview.teams.length > 0 ? `${preview.teams.length} teams` : null,
+        preview.players.length > 0 ? `${preview.players.length} players` : null,
+        preview.seasonStats.length > 0 ? `${preview.seasonStats.length} season stats` : null,
+        preview.playoffStats.length > 0 ? `${preview.playoffStats.length} playoff stats` : null,
+        preview.careerAverages.length > 0 ? `${preview.careerAverages.length} career` : null,
+        preview.accolades.length > 0 ? `${preview.accolades.length} accolades` : null,
+        preview.standings.length > 0 ? `${preview.standings.length} standings` : null,
+        preview.games.length > 0 ? `${preview.games.length} games` : null,
+        preview.playerGameStats.length > 0 ? `${preview.playerGameStats.length} box score lines` : null,
+      ].filter(Boolean);
+      const summary = (parts.length > 0 ? parts.join(', ') : `${ops.length} records`).slice(0, 500);
       await logImportEvent({
         id: `import-${Date.now()}`,
         fileName: preview.fileName,
@@ -741,6 +795,21 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleSync2026Awards = async () => {
+    setSyncingAwards2026(true);
+    setStatusMsg(null);
+    try {
+      const ops = build2026AwardsBatchOps(firestoreDataset);
+      await commitBatchOperations(ops);
+      await refreshData();
+      notify('ok', `Saved 2026–27 major awards, All-NBA First/Second/Third Teams, and All-Defensive First/Second Teams (${ops.length} database records).`);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to sync 2026–27 awards');
+    } finally {
+      setSyncingAwards2026(false);
+    }
+  };
+
   const handleSelectSeriesToEdit = (seriesId: string) => {
     setPsEditId(seriesId);
     if (!seriesId) {
@@ -767,6 +836,7 @@ export const AdminPage: React.FC = () => {
 
   const handleSelectGameToEdit = (gameId: string) => {
     setGmEditId(gameId);
+    setGmCustomId(gameId);
     if (!gameId) {
       setGmGameNumber('');
       setGmNotes('');
@@ -865,9 +935,17 @@ export const AdminPage: React.FC = () => {
     }
     const winnerTeamId = homeScore >= awayScore ? gmHomeTeamId : gmAwayTeamId;
     const isEditing = Boolean(gmEditId);
+    const sanitizedCustomId = gmCustomId
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '')
+      .slice(0, 140);
+    const finalGameId = gmEditId || sanitizedCustomId || `game-${Date.now()}`;
     try {
       await saveDocument('games', {
-        id: gmEditId || `game-${Date.now()}`,
+        id: finalGameId,
         seasonId: s.id,
         seasonLabel: s.label,
         gameType: gmType,
@@ -885,6 +963,7 @@ export const AdminPage: React.FC = () => {
       });
       await refreshData();
       if (!isEditing) {
+        setGmCustomId('');
         setGmAwayScore('');
         setGmHomeScore('');
         setGmGameNumber('');
@@ -1094,6 +1173,90 @@ export const AdminPage: React.FC = () => {
       'Team Standings'
     );
 
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        playoffStats.map((s) => ({
+          Season: s.seasonLabel,
+          'Season #': s.seasonNumber,
+          Team: s.teamCode || s.teamName,
+          Player: s.playerName,
+          GP: s.gp,
+          GS: s.gs,
+          MPG: s.mpg,
+          PPG: s.ppg,
+          ORPG: s.orpg,
+          RPG: s.rpg,
+          APG: s.apg,
+          SPG: s.spg,
+          BPG: s.bpg,
+          TOPG: s.topg,
+          'FG%': s.fgPct,
+          '3P%': s.threePct,
+          'FT%': s.ftPct,
+          'TOT PTS': s.totalPts,
+          'TOT REB': s.totalReb,
+          'TOT AST': s.totalAst,
+        }))
+      ),
+      'Playoff Stats'
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        games.map((g) => ({
+          'Game ID': g.id,
+          Season: g.seasonLabel || g.seasonId,
+          'Game Type': g.gameType,
+          'Series ID': g.seriesId || '',
+          'Game #': g.gameNumber ?? '',
+          Date: g.date,
+          'Away Team': teamById.get(g.awayTeamId)?.code || g.awayTeamId,
+          'Away Score': g.awayScore,
+          'Home Team': teamById.get(g.homeTeamId)?.code || g.homeTeamId,
+          'Home Score': g.homeScore,
+          Notes: g.notes || '',
+          'YouTube URL': g.videoUrl || '',
+        }))
+      ),
+      'Games'
+    );
+
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(
+        playerGameStats.map((pgs) => ({
+          'Game ID': pgs.gameId,
+          Season: seasons.find((s) => s.id === pgs.seasonId)?.label || pgs.seasonId,
+          'Game Type': pgs.gameType,
+          Date: pgs.date || '',
+          Team: teamById.get(pgs.teamId)?.code || pgs.teamId,
+          Opponent: pgs.opponentTeamId ? teamById.get(pgs.opponentTeamId)?.code || pgs.opponentTeamId : '',
+          Player: pgs.playerName || playerById.get(pgs.playerId)?.name || pgs.playerId,
+          Starter: pgs.isStarter == null ? '' : pgs.isStarter ? 'Yes' : 'No',
+          MIN: pgs.min ?? '',
+          PTS: pgs.pts,
+          OREB: pgs.oreb ?? '',
+          DREB: pgs.dreb ?? '',
+          REB: pgs.reb,
+          AST: pgs.ast,
+          STL: pgs.stl ?? '',
+          BLK: pgs.blk ?? '',
+          TOV: pgs.tov ?? '',
+          PF: pgs.pf ?? '',
+          FGM: pgs.fgm ?? '',
+          FGA: pgs.fga ?? '',
+          '3PM': pgs.tpm ?? '',
+          '3PA': pgs.tpa ?? '',
+          FTM: pgs.ftm ?? '',
+          FTA: pgs.fta ?? '',
+          '+/-': pgs.plusMinus ?? '',
+        }))
+      ),
+      'Box Scores'
+    );
+
     XLSX.writeFile(wb, `baseline-league-export-${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
@@ -1238,31 +1401,147 @@ export const AdminPage: React.FC = () => {
       {/* TAB 1: EXCEL IMPORTER */}
       {tab === 'import' && (
         <div className="space-y-4">
-          <div className="bg-[#12151C] border border-white/8 rounded-xl p-6 space-y-4">
+          {(() => {
+            const dupIds = findDuplicatePlayoffStatIds(playoffStats, seasonStats);
+            if (dupIds.length === 0) return null;
+            return (
+              <div className="bg-amber-950/35 border border-amber-500/35 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="text-amber-100">
+                  Detected <strong className="font-mono-num">{dupIds.length}</strong> regular-season duplicate rows inside{' '}
+                  <strong>Playoff Stats</strong> (e.g. 82-game lines). They are already hidden from player Playoffs tabs—click to permanently clean them from the database.
+                </div>
+                <button
+                  type="button"
+                  disabled={committing}
+                  onClick={async () => {
+                    setCommitting(true);
+                    try {
+                      const ops: BatchWriteOp[] = dupIds.map((id) => ({
+                        action: 'delete',
+                        collection: 'playoffStats',
+                        id,
+                      }));
+                      await commitBatchOperations(ops);
+                      await refreshData();
+                      notify('ok', `Removed ${dupIds.length} regular-season duplicate rows from Playoff Stats.`);
+                    } catch (err) {
+                      notify('err', err instanceof Error ? err.message : 'Failed to clean duplicate playoff stats');
+                    } finally {
+                      setCommitting(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold whitespace-nowrap shrink-0"
+                >
+                  Clean {dupIds.length} Duplicates
+                </button>
+              </div>
+            );
+          })()}
+          <div className="bg-[#12151C] border border-white/8 rounded-xl p-6 space-y-5">
             <div className="flex items-start justify-between gap-4 flex-wrap">
-              <div>
+              <div className="max-w-2xl">
                 <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                   <FileSpreadsheet className="w-4 h-4 text-orange-400" />
-                  Excel Workbook Bulk Importer (Row 6 Headers)
+                  Excel / CSV Bulk Importer
                 </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Supports your 5 sheets: Season Stats, Career Averages, Team Rosters, Accolades, and Team Standings.
-                  Headers are parsed starting on Row 6 with duplicate detection and pre-commit preview.
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                  Upload your multi-sheet workbook (<strong className="text-slate-200">Season Stats</strong>,{' '}
+                  <strong className="text-slate-200">Playoff Stats</strong>, <strong className="text-slate-200">Box Scores</strong>,{' '}
+                  <strong className="text-slate-200">Games</strong>, Career Averages, Team Rosters, Accolades, Team Standings)
+                  or a single-sheet CSV/XLSX. Headers are auto-detected on Row 1 or Row 6 with duplicate protection and preview.
                 </p>
               </div>
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white cursor-pointer transition-colors">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{parsing ? 'Parsing Workbook...' : 'Select .xlsx / .csv File'}</span>
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  className="hidden"
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => downloadPlayoffBoxScoreTemplate()}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#1A1E28] hover:bg-[#232836] border border-white/10 text-xs font-medium text-slate-200 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Download Template (.xlsx)</span>
+                </button>
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{parsing ? 'Parsing Workbook...' : 'Select .xlsx / .csv File'}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleFileSelect(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Import Mode & Defaults */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-4 border-t border-white/8 text-xs">
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-slate-400">Import Mode</div>
+                <div className="flex items-center gap-1 p-1 bg-[#0D0F14] border border-white/10 rounded-lg">
+                  {(
+                    [
+                      { id: 'auto', label: 'All Sheets' },
+                      { id: 'playoff_stats', label: 'Playoff Stats' },
+                      { id: 'box_scores', label: 'Box Scores' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setImportMode(m.id);
+                        if (importFile) handleFileSelect(importFile, { mode: m.id });
+                      }}
+                      className={`flex-1 px-2 py-1.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        importMode === m.id ? 'bg-orange-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-slate-400">Default Season (if blank in file)</div>
+                <select
+                  aria-label="Default import season"
+                  value={importDefaultSeasonId || seasons[seasons.length - 1]?.id || ''}
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileSelect(f);
+                    const val = e.target.value;
+                    setImportDefaultSeasonId(val);
+                    if (importFile) handleFileSelect(importFile, { defaultSeasonId: val });
                   }}
-                />
-              </label>
+                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-slate-100"
+                >
+                  {seasons.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-slate-400">Default Game Type (for Box Scores)</div>
+                <select
+                  aria-label="Default box score game type"
+                  value={importDefaultGameType}
+                  onChange={(e) => {
+                    const val = e.target.value as 'playoff' | 'regular';
+                    setImportDefaultGameType(val);
+                    if (importFile) handleFileSelect(importFile, { defaultGameType: val });
+                  }}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-slate-100"
+                >
+                  <option value="playoff">Playoff Game</option>
+                  <option value="regular">Regular Season Game</option>
+                </select>
+              </div>
             </div>
 
             {preview && (
@@ -1272,38 +1551,50 @@ export const AdminPage: React.FC = () => {
                     Previewing <span className="text-orange-400">{preview.fileName}</span> · Sheets detected:{' '}
                     {preview.sheetsFound.join(', ')}
                   </div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="text-slate-400">Roster Snapshot Season:</span>
-                    <select
-                      value={rosterSeasonOverride}
-                      onChange={(e) => {
-                        setRosterSeasonOverride(e.target.value);
-                        if (importFile) handleFileSelect(importFile, e.target.value);
-                      }}
-                      className="px-2.5 py-1 rounded bg-[#0D0F14] border border-white/10 text-slate-100"
-                    >
-                      {preview.seasons.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {preview.playerSeasonProfiles.length > 0 && preview.seasons.length > 0 && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-400">Roster Snapshot Season:</span>
+                      <select
+                        value={rosterSeasonOverride}
+                        onChange={(e) => {
+                          setRosterSeasonOverride(e.target.value);
+                          if (importFile) handleFileSelect(importFile, { targetSeasonOverride: e.target.value });
+                        }}
+                        className="px-2.5 py-1 rounded bg-[#0D0F14] border border-white/10 text-slate-100"
+                      >
+                        {preview.seasons.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 text-xs">
                   {[
                     { k: 'Seasons', v: preview.seasons.length },
                     { k: 'Teams', v: preview.teams.length },
                     { k: 'Players', v: preview.players.length },
-                    { k: 'Roster Snapshots', v: preview.playerSeasonProfiles.length },
                     { k: 'Season Stats', v: preview.seasonStats.length },
+                    { k: 'Playoff Stats', v: preview.playoffStats.length },
+                    { k: 'Games', v: preview.games.length },
+                    { k: 'Box Score Lines', v: preview.playerGameStats.length },
                     { k: 'Career Averages', v: preview.careerAverages.length },
+                    { k: 'Roster Snapshots', v: preview.playerSeasonProfiles.length },
                     { k: 'Standings', v: preview.standings.length },
                     { k: 'Accolades', v: preview.accolades.length },
                     { k: 'Duplicates Skipped', v: preview.duplicatesSkipped },
                   ].map((item) => (
-                    <div key={item.k} className="bg-[#0D0F14] border border-white/8 rounded-lg p-3">
+                    <div
+                      key={item.k}
+                      className={`bg-[#0D0F14] border rounded-lg p-3 ${
+                        item.v > 0 && ['Playoff Stats', 'Games', 'Box Score Lines'].includes(item.k)
+                          ? 'border-amber-500/40'
+                          : 'border-white/8'
+                      }`}
+                    >
                       <div className="text-slate-400">{item.k}</div>
                       <div className="font-mono-num text-lg font-bold text-white mt-0.5">{item.v}</div>
                     </div>
@@ -1357,6 +1648,24 @@ export const AdminPage: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="bg-[#12151C] border border-white/8 rounded-xl p-4 space-y-1.5">
+              <div className="font-semibold text-white">Playoff Stats Sheet Columns</div>
+              <p className="text-slate-400 leading-relaxed">
+                <span className="text-slate-200">Required:</span> Player, Team (code or name).{' '}
+                <span className="text-slate-200">Optional:</span> Season, Season #, GP, GS, MPG, PPG, ORPG, RPG, APG, SPG, BPG, TOPG, FG%, 3P%, FT%, TOT PTS, TOT REB, TOT AST.
+              </p>
+            </div>
+            <div className="bg-[#12151C] border border-white/8 rounded-xl p-4 space-y-1.5">
+              <div className="font-semibold text-white">Box Scores Sheet Columns</div>
+              <p className="text-slate-400 leading-relaxed">
+                <span className="text-slate-200">Primary Key:</span> Game ID (matches the Games sheet — automatically inherits Season, Game Type, Date, Opponent, and Game #).{' '}
+                <span className="text-slate-200">Required:</span> Player, Team, PTS, REB (or OREB+DREB), AST.{' '}
+                <span className="text-slate-200">Optional:</span> MIN, STL, BLK, TOV, PF, FGM/FGA, 3PM/3PA, FTM/FTA, Starter.
+              </p>
+            </div>
           </div>
         </div>
       )}
@@ -1930,12 +2239,20 @@ export const AdminPage: React.FC = () => {
                   const home = teamById.get(g.homeTeamId)?.code || g.homeTeamId;
                   return (
                     <option key={g.id} value={g.id}>
-                      {g.seasonLabel || g.seasonId} · {g.gameType === 'playoff' ? `Playoff G${g.gameNumber ?? '?'}` : 'Regular'} · {away} {g.awayScore}–{g.homeScore} {home}
+                      [{g.id}] {g.seasonLabel || g.seasonId} · {g.gameType === 'playoff' ? `Playoff G${g.gameNumber ?? '?'}` : 'Regular'} · {away} {g.awayScore}–{g.homeScore} {home}
                       {g.videoUrl ? ' [Video]' : ''}
                     </option>
                   );
                 })}
               </select>
+              <input
+                type="text"
+                placeholder="Game ID (e.g. 2027-finals-g1 — optional)"
+                value={gmCustomId}
+                onChange={(e) => setGmCustomId(e.target.value)}
+                disabled={Boolean(gmEditId)}
+                className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white font-mono-num disabled:opacity-60"
+              />
               <select value={gmSeasonId} onChange={(e) => setGmSeasonId(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
                 <option value="">Season</option>
                 {seasons.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
@@ -2018,24 +2335,50 @@ export const AdminPage: React.FC = () => {
 
       {/* TAB 7: ACCOLADES */}
       {tab === 'accolades' && (
-        <form onSubmit={handleSaveAccolade} className="bg-[#12151C] border border-white/8 rounded-xl p-5 space-y-3 max-w-xl">
-          <h3 className="text-sm font-semibold text-white">Assign Award or All-Star Selection</h3>
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <select value={acSeasonId} onChange={(e) => setAcSeasonId(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
-              <option value="">Select Season</option>
-              {seasons.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-            </select>
-            <input type="number" placeholder="Award Year" value={acYear} onChange={(e) => setAcYear(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" />
-            <select value={acPlayerId} onChange={(e) => setAcPlayerId(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
-              <option value="">Select Player</option>
-              {players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-            <input type="text" placeholder="Award (e.g. MVP, All-Star, All-NBA First Team)" value={acAward} onChange={(e) => setAcAward(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required />
+        <div className="space-y-4">
+          <div className="bg-[#12151C] border border-white/10 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-400" />
+                <span>2026–27 Regular-Season Awards Sync</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Saves 2026–27 MVP (De&apos;Andre Pearloski), CPOY (Pierre Wesley), MIP (Louzada), 6MOY (Harry The Hawk), DPOY, plus all 15 All-NBA and 10 All-Defensive selections to Firestore.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={syncingAwards2026}
+              onClick={handleSync2026Awards}
+              className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors shrink-0"
+            >
+              {syncingAwards2026
+                ? 'Saving...'
+                : missing2026Awards
+                  ? 'Commit 2026–27 Awards'
+                  : 'Re-Sync 2026–27 Awards'}
+            </button>
           </div>
-          <button type="submit" className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white">
-            Assign Accolade
-          </button>
-        </form>
+
+          <form onSubmit={handleSaveAccolade} className="bg-[#12151C] border border-white/8 rounded-xl p-5 space-y-3 max-w-xl">
+            <h3 className="text-sm font-semibold text-white">Assign Award or All-Star Selection</h3>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <select value={acSeasonId} onChange={(e) => setAcSeasonId(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
+                <option value="">Select Season</option>
+                {seasons.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+              <input type="number" placeholder="Award Year" value={acYear} onChange={(e) => setAcYear(e.target.value)} className="px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" />
+              <select value={acPlayerId} onChange={(e) => setAcPlayerId(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required>
+                <option value="">Select Player</option>
+                {players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <input type="text" placeholder="Award (e.g. MVP, Clutch Player of the Year, All-Star)" value={acAward} onChange={(e) => setAcAward(e.target.value)} className="col-span-2 px-3 py-2 rounded-lg bg-[#0D0F14] border border-white/10 text-white" required />
+            </div>
+            <button type="submit" className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white">
+              Assign Accolade
+            </button>
+          </form>
+        </div>
       )}
 
       {/* TAB 8: BACKUPS & LOGS */}

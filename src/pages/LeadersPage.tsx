@@ -5,6 +5,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { TeamLogo } from '../components/TeamLogo';
 import { EmptyState } from '../components/UIPrimitives';
 import { calcAstToRatio, fmtAstToRatio, fmtInt, fmtPct, fmtStat } from '../lib/formatters';
+import { mergePlayoffStatsWithBoxScores } from '../lib/playoffStats';
 
 type ScopeMode = 'regular' | 'playoffs' | 'career';
 type SortKey =
@@ -30,6 +31,7 @@ interface LeaderRow {
   playerName: string;
   teamId?: string | null;
   teamCode?: string | null;
+  seasonId?: string | null;
   seasonLabel?: string | null;
   pos?: string | null;
   gp?: number | null;
@@ -54,6 +56,9 @@ export const LeadersPage: React.FC = () => {
   const {
     seasonStats,
     playoffStats,
+    playerGameStats,
+    games,
+    seasons,
     careerAverages,
     players,
     teams,
@@ -86,6 +91,7 @@ export const LeadersPage: React.FC = () => {
           playerName: c.playerName,
           teamId: tId,
           teamCode: team?.code || c.currentTeamName || null,
+          seasonId: null,
           seasonLabel: 'Career',
           pos: p?.primaryPos || null,
           gp: null,
@@ -108,7 +114,17 @@ export const LeadersPage: React.FC = () => {
       });
     }
 
-    const source = mode === 'regular' ? seasonStats : playoffStats;
+    const source =
+      mode === 'regular'
+        ? seasonStats
+        : mergePlayoffStatsWithBoxScores({
+            playoffStats,
+            seasonStats,
+            playerGameStats,
+            games,
+            seasons,
+            teams,
+          });
     return source
       .filter((s) => !activeSeasonId || s.seasonId === activeSeasonId)
       .map((s) => {
@@ -119,9 +135,10 @@ export const LeadersPage: React.FC = () => {
           playerName: s.playerName,
           teamId: s.teamId,
           teamCode: s.teamCode || teamById.get(s.teamId)?.code || null,
+          seasonId: s.seasonId,
           seasonLabel: s.seasonLabel || `S${s.seasonNumber}`,
           pos: p?.primaryPos || null,
-          gp: s.gp ?? null,
+          gp: mode === 'regular' ? (s.gp ?? 82) : (s.gp ?? null),
           mpg: s.mpg ?? null,
           ppg: s.ppg ?? null,
           orpg: s.orpg ?? null,
@@ -140,7 +157,19 @@ export const LeadersPage: React.FC = () => {
           totalAst: s.totalAst ?? null,
         };
       });
-  }, [mode, seasonStats, playoffStats, careerAverages, activeSeasonId, playerById, teamById]);
+  }, [
+    mode,
+    seasonStats,
+    playoffStats,
+    playerGameStats,
+    games,
+    seasons,
+    teams,
+    careerAverages,
+    activeSeasonId,
+    playerById,
+    teamById,
+  ]);
 
   const filteredAndSorted = useMemo(() => {
     return rows
@@ -314,24 +343,65 @@ export const LeadersPage: React.FC = () => {
                   return (
                     <tr
                       key={row.id}
-                      onClick={() => navigate({ page: 'players', playerId: row.playerId })}
+                      onClick={() =>
+                        navigate({
+                          page: 'players',
+                          playerId: row.playerId,
+                          tab: mode === 'playoffs' ? 'playoffs' : mode === 'career' ? 'career' : 'regular',
+                        })
+                      }
                       className="hover:bg-white/5 cursor-pointer transition-colors"
                     >
                       <td className="py-2 pl-4 pr-2 font-mono-num text-slate-500">{idx + 1}</td>
                       <td className="py-2 px-2">
                         <div className="flex items-center gap-2">
                           <PlayerAvatar player={p} name={row.playerName} team={t} size="sm" />
-                          <span className="font-medium text-slate-100 whitespace-nowrap">{row.playerName}</span>
+                          <span className="font-medium text-slate-100 whitespace-nowrap hover:text-orange-400 transition-colors">
+                            {row.playerName}
+                          </span>
                         </div>
                       </td>
                       <td className="py-2 px-2">
-                        <div className="flex items-center gap-1.5 text-slate-300 whitespace-nowrap">
-                          {t && <TeamLogo team={t} code={row.teamCode || undefined} size="xs" />}
-                          <span>{t?.code || row.teamCode || '—'}</span>
-                        </div>
+                        {row.teamId ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate({
+                                page: 'teams',
+                                teamId: row.teamId!,
+                                seasonId: row.seasonId || activeSeasonId || undefined,
+                              });
+                            }}
+                            className="flex items-center gap-1.5 text-slate-300 hover:text-orange-400 transition-colors whitespace-nowrap"
+                          >
+                            {t && <TeamLogo team={t} code={row.teamCode || undefined} size="xs" />}
+                            <span>{t?.code || row.teamCode || '—'}</span>
+                          </button>
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )}
                       </td>
                       {selectedSeasonId === 'all' && mode !== 'career' && (
-                        <td className="py-2 px-2 text-slate-400 whitespace-nowrap">{row.seasonLabel}</td>
+                        <td className="py-2 px-2 whitespace-nowrap">
+                          {row.seasonId ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate({
+                                  page: mode === 'playoffs' ? 'playoffs' : 'standings',
+                                  seasonId: row.seasonId!,
+                                });
+                              }}
+                              className="text-slate-400 hover:text-orange-400 transition-colors"
+                            >
+                              {row.seasonLabel}
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">{row.seasonLabel}</span>
+                          )}
+                        </td>
                       )}
                       <td className="py-2 px-2 text-right font-mono-num text-slate-400">{fmtInt(row.gp)}</td>
                       {columns.map((col) => (

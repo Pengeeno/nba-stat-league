@@ -127,7 +127,7 @@ export const StandingsPage: React.FC = () => {
                     return (
                       <tr
                         key={row.id}
-                        onClick={() => navigate({ page: 'teams', teamId: row.teamId })}
+                        onClick={() => navigate({ page: 'teams', teamId: row.teamId, seasonId: activeSeasonId || undefined })}
                         className={`hover:bg-white/5 cursor-pointer transition-colors ${
                           isPlayoffCutoff ? 'border-b border-dashed border-orange-500/40' : ''
                         }`}

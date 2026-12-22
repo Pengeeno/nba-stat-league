@@ -89,6 +89,7 @@ export function classifyAwardCategory(award: string): string {
   if (norm.includes('finals mvp')) return 'Finals MVP';
   if (norm.includes('mvp')) return 'MVP';
   if (norm.includes('defensive player') || norm.includes('dpoy')) return 'Defensive Player of the Year';
+  if (norm.includes('clutch') || norm.includes('cpoy')) return 'Clutch Player of the Year';
   if (norm.includes('rookie of the year') || norm.includes('roy')) return 'Rookie of the Year';
   if (norm.includes('sixth man') || norm.includes('6moy')) return 'Sixth Man of the Year';
   if (norm.includes('most improved') || norm.includes('mip')) return 'Most Improved Player';
@@ -99,7 +100,11 @@ export function classifyAwardCategory(award: string): string {
     if (norm.includes('3rd') || norm.includes('third')) return 'All-NBA Third Team';
     return 'All-NBA Team';
   }
-  if (norm.includes('all-defensive') || norm.includes('all defensive')) return 'All-Defensive Team';
+  if (norm.includes('all-defensive') || norm.includes('all defensive')) {
+    if (norm.includes('1st') || norm.includes('first')) return 'All-Defensive First Team';
+    if (norm.includes('2nd') || norm.includes('second')) return 'All-Defensive Second Team';
+    return 'All-Defensive Team';
+  }
   if (norm.includes('champion') || norm.includes('title')) return 'NBA Champion';
   return award.trim();
 }

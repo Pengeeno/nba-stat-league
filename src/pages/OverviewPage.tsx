@@ -4,7 +4,7 @@ import { useLeague } from '../context/LeagueContext';
 import { TeamLogo } from '../components/TeamLogo';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { EmptyState } from '../components/UIPrimitives';
-import { isTeamActiveInSeason } from '../data/franchises';
+import { isTeamActiveInSeason, slugifyId } from '../data/franchises';
 import { classifyAwardCategory, fmtDiff, fmtStat, fmtWinPct, isAllRookieAward } from '../lib/formatters';
 
 export const OverviewPage: React.FC = () => {
@@ -84,7 +84,7 @@ export const OverviewPage: React.FC = () => {
   }, [players, activeStats, teamById]);
 
   const seasonAwards = useMemo(() => {
-    const majorOrder = ['MVP', 'Finals MVP', 'Defensive Player of the Year', 'Rookie of the Year', 'Sixth Man of the Year', 'Most Improved Player'];
+    const majorOrder = ['MVP', 'Finals MVP', 'Defensive Player of the Year', 'Clutch Player of the Year', 'Rookie of the Year', 'Sixth Man of the Year', 'Most Improved Player'];
     const filtered = accolades.filter(
       (a) => (!activeSeasonId || a.seasonId === activeSeasonId) && !isAllRookieAward(a.award)
     );
@@ -259,26 +259,34 @@ export const OverviewPage: React.FC = () => {
                     const team = teamById.get(row.teamId);
                     const player = playerById.get(row.playerId);
                     return (
-                      <button
+                      <div
                         key={row.id}
-                        type="button"
-                        onClick={() => navigate({ page: 'players', playerId: row.playerId })}
-                        className="w-full px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-white/5 transition-colors text-left"
+                        onClick={() => navigate({ page: 'players', playerId: row.playerId, tab: 'regular' })}
+                        className="w-full px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-white/5 transition-colors text-left cursor-pointer"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="text-xs font-mono-num text-slate-500 w-4">{idx + 1}</span>
                           <PlayerAvatar player={player} name={row.playerName} team={team} size="sm" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-100 truncate">{row.playerName}</div>
-                            <div className="text-xs text-slate-400 truncate">
-                              {team?.code || row.teamCode || row.teamName}
+                            <div className="text-sm font-medium text-slate-100 truncate hover:text-orange-400 transition-colors">
+                              {row.playerName}
                             </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (row.teamId) navigate({ page: 'teams', teamId: row.teamId, seasonId: row.seasonId });
+                              }}
+                              className="text-xs text-slate-400 hover:text-orange-400 transition-colors truncate block text-left"
+                            >
+                              {team?.code || row.teamCode || row.teamName}
+                            </button>
                           </div>
                         </div>
                         <span className="text-sm font-mono-num font-semibold text-white shrink-0">
                           {fmtStat(row[col.key])}
                         </span>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -333,7 +341,7 @@ export const OverviewPage: React.FC = () => {
                         return (
                           <tr
                             key={row.id}
-                            onClick={() => navigate({ page: 'teams', teamId: row.teamId })}
+                            onClick={() => navigate({ page: 'teams', teamId: row.teamId, seasonId: activeSeasonId || undefined })}
                             className="hover:bg-white/5 cursor-pointer transition-colors"
                           >
                             <td className="py-2 pl-4 pr-2 font-mono-num text-slate-400">{row.rank}</td>
@@ -444,18 +452,65 @@ export const OverviewPage: React.FC = () => {
                   className="w-12 h-12 rounded-lg object-cover shrink-0 border border-white/10"
                 />
                 <div className="min-w-0">
-                  <div className="text-[11px] text-amber-400 font-medium">{activeChamp.seasonLabel} Champion</div>
-                  <div className="text-sm font-semibold text-white truncate">{activeChamp.championTeamName}</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const finalsSeries = playoffSeries.find(
+                        (ps) => ps.seasonId === activeChamp.seasonId && (ps.conference === 'Finals' || ps.round === 4)
+                      );
+                      navigate({ page: 'playoffs', seasonId: activeChamp.seasonId, seriesId: finalsSeries?.id });
+                    }}
+                    className="text-[11px] text-amber-400 hover:text-amber-300 font-medium text-left"
+                  >
+                    {activeChamp.seasonLabel} Champion
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate({ page: 'teams', teamId: activeChamp.championTeamId, seasonId: activeChamp.seasonId })
+                    }
+                    className="text-sm font-semibold text-white hover:text-orange-400 transition-colors truncate block text-left"
+                  >
+                    {activeChamp.championTeamName}
+                  </button>
                   {activeChamp.runnerUpTeamName && (
                     <div className="text-xs text-slate-300 truncate">
-                      def. {activeChamp.runnerUpTeamName}
+                      def.{' '}
+                      {activeChamp.runnerUpTeamId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate({
+                              page: 'teams',
+                              teamId: activeChamp.runnerUpTeamId!,
+                              seasonId: activeChamp.seasonId,
+                            })
+                          }
+                          className="hover:text-orange-400 transition-colors underline underline-offset-2 decoration-white/20"
+                        >
+                          {activeChamp.runnerUpTeamName}
+                        </button>
+                      ) : (
+                        activeChamp.runnerUpTeamName
+                      )}
                       {activeChamp.seriesScore ? ` (${activeChamp.seriesScore})` : ''}
                     </div>
                   )}
                   {activeChamp.finalsMvpPlayerName && (
-                    <div className="text-xs text-slate-400 truncate">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate({
+                          page: 'players',
+                          playerId:
+                            activeChamp.finalsMvpPlayerId || slugifyId(activeChamp.finalsMvpPlayerName!),
+                          tab: 'playoffs',
+                        })
+                      }
+                      className="text-xs text-slate-400 hover:text-orange-400 transition-colors truncate block text-left"
+                    >
                       Finals MVP: {activeChamp.finalsMvpPlayerName}
-                    </div>
+                    </button>
                   )}
                 </div>
               </div>
@@ -508,19 +563,60 @@ export const OverviewPage: React.FC = () => {
               {recentGames.map((game) => {
                 const away = teamById.get(game.awayTeamId);
                 const home = teamById.get(game.homeTeamId);
+                const isPlayoff = game.gameType === 'playoff';
                 return (
-                  <div key={game.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
-                    <span className="text-slate-500 font-mono-num shrink-0">{game.date}</span>
+                  <div
+                    key={game.id}
+                    onClick={() => {
+                      if (isPlayoff) {
+                        navigate({
+                          page: 'playoffs',
+                          seasonId: game.seasonId,
+                          seriesId: game.seriesId || undefined,
+                          gameId: game.id,
+                        });
+                      }
+                    }}
+                    className={`px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+                      isPlayoff ? 'hover:bg-white/5 cursor-pointer transition-colors' : ''
+                    }`}
+                  >
+                    <span className="text-slate-500 font-mono-num shrink-0">
+                      {game.date}
+                      {isPlayoff ? ' · PO' : ''}
+                    </span>
                     <div className="flex items-center gap-2 min-w-0 flex-1 justify-end">
-                      <span className={game.winnerTeamId === game.awayTeamId ? 'font-semibold text-white' : 'text-slate-400'}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate({ page: 'teams', teamId: game.awayTeamId, seasonId: game.seasonId });
+                        }}
+                        className={`hover:text-orange-400 transition-colors ${
+                          game.winnerTeamId === game.awayTeamId ? 'font-semibold text-white' : 'text-slate-400'
+                        }`}
+                      >
                         {away?.code || game.awayTeamId}
-                      </span>
-                      <span className="font-mono-num text-sm font-semibold text-slate-100">
+                      </button>
+                      <span
+                        className={`font-mono-num text-sm font-semibold ${
+                          isPlayoff ? 'text-amber-300' : 'text-slate-100'
+                        }`}
+                      >
                         {game.awayScore} - {game.homeScore}
                       </span>
-                      <span className={game.winnerTeamId === game.homeTeamId ? 'font-semibold text-white' : 'text-slate-400'}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate({ page: 'teams', teamId: game.homeTeamId, seasonId: game.seasonId });
+                        }}
+                        className={`hover:text-orange-400 transition-colors ${
+                          game.winnerTeamId === game.homeTeamId ? 'font-semibold text-white' : 'text-slate-400'
+                        }`}
+                      >
                         {home?.code || game.homeTeamId}
-                      </span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -537,7 +633,7 @@ export const OverviewPage: React.FC = () => {
             </span>
             <button
               type="button"
-              onClick={() => navigate({ page: 'playoffs' })}
+              onClick={() => navigate({ page: 'playoffs', seasonId: activeSeasonId || undefined })}
               className="text-xs text-orange-400 hover:text-orange-300"
             >
               Open Bracket
@@ -553,10 +649,54 @@ export const OverviewPage: React.FC = () => {
                 const high = series.higherSeedTeamId ? teamById.get(series.higherSeedTeamId) : undefined;
                 const low = series.lowerSeedTeamId ? teamById.get(series.lowerSeedTeamId) : undefined;
                 return (
-                  <div key={series.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                  <div
+                    key={series.id}
+                    onClick={() =>
+                      navigate({ page: 'playoffs', seasonId: series.seasonId, seriesId: series.id })
+                    }
+                    className="px-4 py-3 flex items-center justify-between gap-3 text-xs hover:bg-white/5 cursor-pointer transition-colors"
+                  >
                     <span className="text-slate-400 truncate">{series.roundName}</span>
-                    <div className="font-mono-num font-medium text-slate-100 shrink-0">
-                      {high?.code || 'TBD'} {series.higherSeedWins ?? 0}–{series.lowerSeedWins ?? 0} {low?.code || 'TBD'}
+                    <div className="font-mono-num font-medium text-slate-100 shrink-0 flex items-center gap-1.5">
+                      {series.higherSeedTeamId ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate({
+                              page: 'teams',
+                              teamId: series.higherSeedTeamId!,
+                              seasonId: series.seasonId,
+                            });
+                          }}
+                          className="hover:text-orange-400 transition-colors"
+                        >
+                          {high?.code || series.higherSeedTeamId}
+                        </button>
+                      ) : (
+                        <span className="text-slate-500">TBD</span>
+                      )}
+                      <span className="text-slate-300">
+                        {series.higherSeedWins ?? 0}–{series.lowerSeedWins ?? 0}
+                      </span>
+                      {series.lowerSeedTeamId ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate({
+                              page: 'teams',
+                              teamId: series.lowerSeedTeamId!,
+                              seasonId: series.seasonId,
+                            });
+                          }}
+                          className="hover:text-orange-400 transition-colors"
+                        >
+                          {low?.code || series.lowerSeedTeamId}
+                        </button>
+                      ) : (
+                        <span className="text-slate-500">TBD</span>
+                      )}
                     </div>
                   </div>
                 );

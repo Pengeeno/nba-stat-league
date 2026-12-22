@@ -4,6 +4,7 @@ import { auth, googleProvider, PRIMARY_ADMIN_EMAIL } from '../lib/firebase';
 import { loadLeagueDataset, type LeagueDataset } from '../lib/firestoreService';
 import { applyHistoricalPlayoffsFallback } from '../data/historicalPlayoffs';
 import { applyStandings2026Fallback } from '../data/standings2026_27';
+import { applyAwards2026Fallback } from '../data/awards2026_27';
 import type {
   Accolade,
   CareerAverage,
@@ -72,7 +73,10 @@ const LeagueContext = createContext<LeagueContextValue | null>(null);
 export function LeagueProvider({ children }: { children: React.ReactNode }) {
   const [rawDataset, setRawDataset] = useState<LeagueDataset>(emptyDataset);
   const dataset = useMemo(
-    () => applyStandings2026Fallback(applyHistoricalPlayoffsFallback(rawDataset)),
+    () =>
+      applyAwards2026Fallback(
+        applyStandings2026Fallback(applyHistoricalPlayoffsFallback(rawDataset))
+      ),
     [rawDataset]
   );
   const [loading, setLoading] = useState<boolean>(true);
@@ -131,6 +135,9 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const navigate = useCallback((next: PageRoute) => {
+    if ('seasonId' in next && next.seasonId) {
+      setSelectedSeasonId(next.seasonId);
+    }
     setRoute(next);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);

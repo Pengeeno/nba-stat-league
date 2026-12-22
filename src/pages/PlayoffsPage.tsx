@@ -1,12 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, GitBranch, LayoutGrid, Link2, Play, Trophy, Video } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpDown,
+  ExternalLink,
+  GitBranch,
+  LayoutGrid,
+  Link2,
+  Play,
+  Trophy,
+  Video,
+} from 'lucide-react';
 import { useLeague, type PlayoffSeries } from '../context/LeagueContext';
 import { TeamLogo } from '../components/TeamLogo';
+import { GameBoxScoreTable } from '../components/GameBoxScoreTable';
 import { EmptyState } from '../components/UIPrimitives';
 import { getHistoricalSpecForSeason } from '../data/historicalPlayoffs';
+import { slugifyId } from '../data/franchises';
 import { saveDocument } from '../lib/firestoreService';
 import { parseYouTubeUrl } from '../lib/youtube';
 import { fmtPct, fmtStat } from '../lib/formatters';
+import { mergePlayoffStatsWithBoxScores } from '../lib/playoffStats';
 
 function sortSeriesList(list: PlayoffSeries[]): PlayoffSeries[] {
   return [...list].sort(
@@ -19,13 +33,26 @@ function sortSeriesList(list: PlayoffSeries[]): PlayoffSeries[] {
 
 const BRACKET_HEIGHT = 460;
 
-export const PlayoffsPage: React.FC = () => {
+interface PlayoffsPageProps {
+  initialSeasonId?: string;
+  initialSeriesId?: string;
+  initialGameId?: string;
+}
+
+export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
+  initialSeasonId,
+  initialSeriesId,
+  initialGameId,
+}) => {
   const {
     playoffSeries,
     playoffStats,
+    seasonStats,
     games,
+    playerGameStats,
     championships,
     seasons,
+    teams,
     selectedSeasonId,
     setSelectedSeasonId,
     currentSeason,
@@ -36,9 +63,13 @@ export const PlayoffsPage: React.FC = () => {
     navigate,
   } = useLeague();
 
-  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(initialSeriesId ?? null);
+  const [expandedGameId, setExpandedGameId] = useState<string | null>(initialGameId ?? null);
   const [viewMode, setViewMode] = useState<'tree' | 'cards'>('tree');
   const [activeVideoKey, setActiveVideoKey] = useState<string>('');
+  const [gameSortOrder, setGameSortOrder] = useState<'asc' | 'desc' | 'high'>('asc');
+  const [activeGameNumber, setActiveGameNumber] = useState<number | null>(null);
+  const [showBoxScore, setShowBoxScore] = useState<boolean>(true);
   const [seriesVideoInput, setSeriesVideoInput] = useState<string>('');
   const [gameVideoInputs, setGameVideoInputs] = useState<Record<string, string>>({});
   const [savingVideo, setSavingVideo] = useState(false);
@@ -71,13 +102,19 @@ export const PlayoffsPage: React.FC = () => {
     [games, activeSeasonId]
   );
 
-  const seasonPlayoffPlayerStats = useMemo(
-    () =>
-      playoffStats
-        .filter((s) => !activeSeasonId || s.seasonId === activeSeasonId)
-        .sort((a, b) => (b.ppg ?? 0) - (a.ppg ?? 0)),
-    [playoffStats, activeSeasonId]
-  );
+  const seasonPlayoffPlayerStats = useMemo(() => {
+    const merged = mergePlayoffStatsWithBoxScores({
+      playoffStats,
+      seasonStats,
+      playerGameStats,
+      games,
+      seasons,
+      teams,
+    });
+    return merged
+      .filter((s) => !activeSeasonId || s.seasonId === activeSeasonId)
+      .sort((a, b) => (b.ppg ?? 0) - (a.ppg ?? 0));
+  }, [playoffStats, seasonStats, playerGameStats, games, seasons, teams, activeSeasonId]);
 
   const activeChamp = useMemo(
     () => championships.find((c) => c.seasonId === activeSeasonId) ?? null,
@@ -85,15 +122,36 @@ export const PlayoffsPage: React.FC = () => {
   );
 
   const selectedSeries = seasonSeries.find((s) => s.id === selectedSeriesId) ?? null;
-  const seriesGames = useMemo(
-    () =>
-      selectedSeries
-        ? seasonPlayoffGames
-            .filter((g) => g.seriesId === selectedSeries.id)
-            .sort((a, b) => (a.gameNumber ?? 99) - (b.gameNumber ?? 99))
-        : [],
-    [selectedSeries, seasonPlayoffGames]
-  );
+  const seriesGames = useMemo(() => {
+    if (!selectedSeries) return [];
+    const hi = selectedSeries.higherSeedTeamId;
+    const lo = selectedSeries.lowerSeedTeamId;
+    const matchingTeamPair = (g: (typeof games)[number]) =>
+      Boolean(
+        hi &&
+          lo &&
+          ((g.homeTeamId === hi && g.awayTeamId === lo) ||
+            (g.homeTeamId === lo && g.awayTeamId === hi))
+      );
+    return games
+      .filter((g) => {
+        if (g.seriesId === selectedSeries.id) return true;
+        if (
+          g.gameType === 'playoff' &&
+          (!activeSeasonId || g.seasonId === activeSeasonId) &&
+          matchingTeamPair(g)
+        ) {
+          return true;
+        }
+        return false;
+      })
+      .sort((a, b) => {
+        const numA = a.gameNumber ?? 99;
+        const numB = b.gameNumber ?? 99;
+        if (numA !== numB) return numA - numB;
+        return (a.date || '').localeCompare(b.date || '') || a.id.localeCompare(b.id);
+      });
+  }, [selectedSeries, games, activeSeasonId]);
 
   const isMultiGameSeries = Boolean(selectedSeries && selectedSeries.bestOf > 1);
 
@@ -109,33 +167,80 @@ export const PlayoffsPage: React.FC = () => {
     );
     return Math.min(
       selectedSeries.bestOf,
-      Math.max(playedCount, maxLoggedGame, maxKeyedGame, 1)
+      Math.max(playedCount, maxLoggedGame, maxKeyedGame, seriesGames.length, 1)
     );
   }, [selectedSeries, seriesGames]);
 
   const multiGameSlots = useMemo(() => {
     if (!selectedSeries || selectedSeries.bestOf <= 1) return [];
+    const usedGameIds = new Set<string>();
+    const assignedByNum = new Map<number, (typeof seriesGames)[number]>();
+
+    // Pass 1: Place games with explicit gameNumber (1..gamesLasted)
+    for (const g of seriesGames) {
+      if (
+        g.gameNumber != null &&
+        g.gameNumber >= 1 &&
+        g.gameNumber <= gamesLasted &&
+        !assignedByNum.has(g.gameNumber)
+      ) {
+        assignedByNum.set(g.gameNumber, g);
+        usedGameIds.add(g.id);
+      }
+    }
+
+    // Pass 2: Place any unnumbered/duplicate-numbered games into remaining open slots so no box score is hidden
+    const remainingGames = seriesGames.filter((g) => !usedGameIds.has(g.id));
+    for (let num = 1; num <= gamesLasted && remainingGames.length > 0; num++) {
+      if (!assignedByNum.has(num)) {
+        const nextGame = remainingGames.shift()!;
+        assignedByNum.set(num, nextGame);
+        usedGameIds.add(nextGame.id);
+      }
+    }
+
     const slots: {
       gameNumber: number;
       key: string;
       loggedGame: (typeof seriesGames)[number] | undefined;
       url: string;
       parsed: ReturnType<typeof parseYouTubeUrl>;
+      boxScoreCount: number;
     }[] = [];
     for (let num = 1; num <= gamesLasted; num++) {
       const k = String(num);
-      const loggedGame = seriesGames.find((g) => g.gameNumber === num);
+      const loggedGame = assignedByNum.get(num);
       const url = selectedSeries.gameVideos?.[k] || loggedGame?.videoUrl || '';
+      const boxScoreCount = loggedGame
+        ? playerGameStats.filter((st) => st.gameId === loggedGame.id).length
+        : 0;
       slots.push({
         gameNumber: num,
         key: `game-slot:${num}`,
         loggedGame,
         url,
         parsed: parseYouTubeUrl(url),
+        boxScoreCount,
       });
     }
     return slots;
-  }, [selectedSeries, gamesLasted, seriesGames]);
+  }, [selectedSeries, gamesLasted, seriesGames, playerGameStats]);
+
+  const sortedMultiGameSlots = useMemo(() => {
+    const copy = [...multiGameSlots];
+    if (gameSortOrder === 'desc') {
+      return copy.sort((a, b) => b.gameNumber - a.gameNumber);
+    }
+    if (gameSortOrder === 'high') {
+      return copy.sort((a, b) => {
+        const totA = a.loggedGame ? a.loggedGame.awayScore + a.loggedGame.homeScore : -1;
+        const totB = b.loggedGame ? b.loggedGame.awayScore + b.loggedGame.homeScore : -1;
+        if (totB !== totA) return totB - totA;
+        return a.gameNumber - b.gameNumber;
+      });
+    }
+    return copy.sort((a, b) => a.gameNumber - b.gameNumber);
+  }, [multiGameSlots, gameSortOrder]);
 
   const seriesVideos = useMemo(() => {
     if (!selectedSeries) return [];
@@ -205,10 +310,38 @@ export const PlayoffsPage: React.FC = () => {
   }, [selectedSeries?.id, selectedSeries?.videoUrl, selectedSeries?.gameVideos, gamesLasted, seriesGames]);
 
   useEffect(() => {
+    if (initialSeasonId && initialSeasonId !== selectedSeasonId) {
+      setSelectedSeasonId(initialSeasonId);
+    }
+    if (initialSeriesId) {
+      setSelectedSeriesId(initialSeriesId);
+    }
+    if (initialGameId) {
+      setExpandedGameId(initialGameId);
+      setShowBoxScore(true);
+      const g = games.find((item) => item.id === initialGameId);
+      if (g?.seriesId && !initialSeriesId) {
+        setSelectedSeriesId(g.seriesId);
+      }
+      if (g?.gameNumber != null) {
+        setActiveGameNumber(g.gameNumber);
+        setActiveVideoKey(`game-slot:${g.gameNumber}`);
+      } else if (g) {
+        setActiveVideoKey(`game:${g.id}`);
+      }
+    }
+  }, [initialSeasonId, initialSeriesId, initialGameId, games, selectedSeasonId, setSelectedSeasonId]);
+
+  useEffect(() => {
+    setShowBoxScore(true);
+    if (!initialGameId) {
+      setExpandedGameId(null);
+      setActiveGameNumber(null);
+    }
     if (selectedSeriesId && inspectorRef.current) {
       inspectorRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [selectedSeriesId]);
+  }, [selectedSeriesId, initialGameId]);
 
   useEffect(() => {
     if (seriesVideos.length > 0 && !seriesVideos.some((v) => v.key === activeVideoKey)) {
@@ -612,7 +745,13 @@ export const PlayoffsPage: React.FC = () => {
               <div className="flex flex-wrap items-baseline gap-2">
                 <button
                   type="button"
-                  onClick={() => navigate({ page: 'teams', teamId: activeChamp.championTeamId })}
+                  onClick={() =>
+                    navigate({
+                      page: 'teams',
+                      teamId: activeChamp.championTeamId,
+                      seasonId: activeChamp.seasonId,
+                    })
+                  }
                   className="font-display text-2xl font-bold text-white hover:text-orange-400 transition-colors"
                 >
                   {seasonSpec ? `(${seasonSpec.championSeed}) ` : ''}
@@ -620,8 +759,28 @@ export const PlayoffsPage: React.FC = () => {
                 </button>
                 {activeChamp.runnerUpTeamName && (
                   <span className="text-xs text-slate-300 font-mono-num">
-                    def. {seasonSpec ? `(${seasonSpec.runnerUpSeed}) ` : ''}
-                    {activeChamp.runnerUpTeamName}
+                    def.{' '}
+                    {activeChamp.runnerUpTeamId ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            page: 'teams',
+                            teamId: activeChamp.runnerUpTeamId!,
+                            seasonId: activeChamp.seasonId,
+                          })
+                        }
+                        className="hover:text-orange-400 transition-colors underline decoration-white/15 underline-offset-2"
+                      >
+                        {seasonSpec ? `(${seasonSpec.runnerUpSeed}) ` : ''}
+                        {activeChamp.runnerUpTeamName}
+                      </button>
+                    ) : (
+                      <>
+                        {seasonSpec ? `(${seasonSpec.runnerUpSeed}) ` : ''}
+                        {activeChamp.runnerUpTeamName}
+                      </>
+                    )}
                     {activeChamp.seriesScore ? `, ${activeChamp.seriesScore}` : ''}
                   </span>
                 )}
@@ -630,7 +789,20 @@ export const PlayoffsPage: React.FC = () => {
                 {activeChamp.finalsMvpPlayerName && (
                   <span>
                     Finals MVP:{' '}
-                    <strong className="text-slate-100 font-medium">{activeChamp.finalsMvpPlayerName}</strong>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate({
+                          page: 'players',
+                          playerId:
+                            activeChamp.finalsMvpPlayerId || slugifyId(activeChamp.finalsMvpPlayerName!),
+                          tab: 'playoffs',
+                        })
+                      }
+                      className="text-slate-100 font-medium hover:text-orange-400 transition-colors"
+                    >
+                      {activeChamp.finalsMvpPlayerName}
+                    </button>
                   </span>
                 )}
                 {seasonSpec?.closeoutNote && (
@@ -1029,13 +1201,55 @@ export const PlayoffsPage: React.FC = () => {
               ref={inspectorRef}
               className="bg-[#12151C] border border-orange-500/30 rounded-xl p-5 space-y-4"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <h3 className="text-sm font-semibold text-white">
-                    {selectedSeries.roundName} —{' '}
-                    {selectedSeries.higherSeedTeamId ? teamById.get(selectedSeries.higherSeedTeamId)?.name : 'TBD'} vs{' '}
-                    {selectedSeries.lowerSeedTeamId ? teamById.get(selectedSeries.lowerSeedTeamId)?.name : 'TBD'}
-                  </h3>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
+                    <span className="text-orange-400">{selectedSeries.roundName}</span>
+                    <span className="text-slate-600">—</span>
+                    {selectedSeries.higherSeedTeamId ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            page: 'teams',
+                            teamId: selectedSeries.higherSeedTeamId!,
+                            seasonId: selectedSeries.seasonId,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 hover:text-orange-400 transition-colors"
+                      >
+                        <TeamLogo team={teamById.get(selectedSeries.higherSeedTeamId)} size="xs" />
+                        <span>
+                          {selectedSeries.higherSeedRank != null ? `(${selectedSeries.higherSeedRank}) ` : ''}
+                          {teamById.get(selectedSeries.higherSeedTeamId)?.name || selectedSeries.higherSeedTeamId}
+                        </span>
+                      </button>
+                    ) : (
+                      <span>TBD</span>
+                    )}
+                    <span className="text-xs font-normal text-slate-500">vs</span>
+                    {selectedSeries.lowerSeedTeamId ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate({
+                            page: 'teams',
+                            teamId: selectedSeries.lowerSeedTeamId!,
+                            seasonId: selectedSeries.seasonId,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 hover:text-orange-400 transition-colors"
+                      >
+                        <TeamLogo team={teamById.get(selectedSeries.lowerSeedTeamId)} size="xs" />
+                        <span>
+                          {selectedSeries.lowerSeedRank != null ? `(${selectedSeries.lowerSeedRank}) ` : ''}
+                          {teamById.get(selectedSeries.lowerSeedTeamId)?.name || selectedSeries.lowerSeedTeamId}
+                        </span>
+                      </button>
+                    ) : (
+                      <span>TBD</span>
+                    )}
+                  </div>
                   <div className="text-xs text-slate-400 font-mono-num">
                     Series Score:{' '}
                     <span className="text-slate-200 font-semibold">
@@ -1051,7 +1265,10 @@ export const PlayoffsPage: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSelectedSeriesId(null)}
+                    onClick={() => {
+                      setSelectedSeriesId(null);
+                      setExpandedGameId(null);
+                    }}
                     className="text-xs text-slate-400 hover:text-white"
                   >
                     Close
@@ -1059,216 +1276,422 @@ export const PlayoffsPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* YouTube Video Link & Player Section */}
-              <div className="bg-[#0D0F14] border border-white/8 rounded-xl p-4 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    <Video className="w-3.5 h-3.5 text-orange-400" />
-                    <span>
-                      {isMultiGameSeries
-                        ? `YouTube Videos · Games 1–${gamesLasted}`
-                        : 'YouTube Video'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    {!isAdmin && seriesVideos.length === 0 && (
-                      <button
-                        type="button"
-                        onClick={() => signInAdmin()}
-                        className="px-3 py-1 rounded-lg bg-[#171B24] hover:bg-[#1F2533] border border-white/10 text-[11px] font-medium text-slate-200"
-                      >
-                        Sign in as Admin to attach links
-                      </button>
-                    )}
-                    {activeVideo && (
-                      <a
-                        href={activeVideo.parsed.watchUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-orange-400 hover:text-orange-300"
-                      >
-                        <span>Open on YouTube</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
-                  </div>
-                </div>
+              {/* YouTube Video & Paired Box Score Section */}
+              {(() => {
+                // Determine which logged game pairs with the currently active selection
+                const selectedSlotObj = isMultiGameSeries
+                  ? multiGameSlots.find(
+                      (s) =>
+                        (activeGameNumber != null && s.gameNumber === activeGameNumber) ||
+                        (activeGameNumber == null && activeVideo?.key === s.key)
+                    ) ?? multiGameSlots[0]
+                  : null;
 
-                {activeVideo && (
-                  <div className="space-y-3">
-                    {seriesVideos.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {seriesVideos.map((v) => (
-                          <button
-                            key={v.key}
-                            type="button"
-                            onClick={() => setActiveVideoKey(v.key)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                              activeVideo.key === v.key
-                                ? 'bg-orange-600 text-white'
-                                : 'bg-[#12151C] border border-white/10 text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            <Play className="w-3 h-3" />
-                            <span>{v.label}</span>
-                          </button>
-                        ))}
+                const activeSlotIndex = selectedSlotObj
+                  ? sortedMultiGameSlots.findIndex((s) => s.gameNumber === selectedSlotObj.gameNumber)
+                  : -1;
+
+                const pairedGame = isMultiGameSeries
+                  ? selectedSlotObj?.loggedGame ?? null
+                  : (expandedGameId
+                      ? seriesGames.find((g) => g.id === expandedGameId)
+                      : activeVideo?.key.startsWith('game:')
+                        ? seriesGames.find((g) => g.id === activeVideo.key.slice(5))
+                        : seriesGames[0]) ?? null;
+
+                const pairedGameStats = pairedGame
+                  ? playerGameStats.filter((st) => st.gameId === pairedGame.id)
+                  : [];
+
+                const selectGameSlot = (slot: (typeof multiGameSlots)[number]) => {
+                  setActiveGameNumber(slot.gameNumber);
+                  setActiveVideoKey(slot.key);
+                  setExpandedGameId(slot.loggedGame?.id ?? null);
+                  setShowBoxScore(true);
+                };
+
+                const stepSortedSlot = (delta: number) => {
+                  if (sortedMultiGameSlots.length === 0) return;
+                  const nextIdx =
+                    activeSlotIndex < 0
+                      ? 0
+                      : (activeSlotIndex + delta + sortedMultiGameSlots.length) %
+                        sortedMultiGameSlots.length;
+                  selectGameSlot(sortedMultiGameSlots[nextIdx]);
+                };
+
+                const activeSlotVideo = isMultiGameSeries
+                  ? (selectedSlotObj?.parsed ? { key: selectedSlotObj.key, parsed: selectedSlotObj.parsed } : null)
+                  : activeVideo;
+
+                return (
+                  <div className="bg-[#0D0F14] border border-white/8 rounded-xl p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <Video className="w-3.5 h-3.5 text-orange-400" />
+                        <span>
+                          {isMultiGameSeries
+                            ? `Series Games, Videos & Box Scores · Games 1–${gamesLasted}`
+                            : 'Game Video & Box Score'}
+                        </span>
                       </div>
-                    )}
 
-                    <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs">
-                      <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                      <a
-                        href={activeVideo.parsed.watchUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-orange-300 hover:text-orange-200 underline underline-offset-2 truncate font-mono-num"
-                      >
-                        {activeVideo.parsed.watchUrl}
-                      </a>
-                    </div>
-
-                    <div className="aspect-video w-full max-w-3xl rounded-xl overflow-hidden border border-white/10 bg-black">
-                      <iframe
-                        src={activeVideo.parsed.embedUrl}
-                        title={`${selectedSeries.roundName} YouTube Video`}
-                        className="w-full h-full"
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                        allowFullScreen
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {isMultiGameSeries ? (
-                  <div className="space-y-2.5">
-                    {videoStatus && (
-                      <div
-                        className={`text-xs ${
-                          videoStatus.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'
-                        }`}
-                      >
-                        {videoStatus.text}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {multiGameSlots.map((slot) => {
-                        const k = String(slot.gameNumber);
-                        const isPlaying = activeVideo?.key === slot.key;
-                        const isSavingThis = savingGameKey === k;
-                        const scoreText = slot.loggedGame
-                          ? `${teamById.get(slot.loggedGame.awayTeamId)?.code || slot.loggedGame.awayTeamId} ${slot.loggedGame.awayScore}–${slot.loggedGame.homeScore} ${teamById.get(slot.loggedGame.homeTeamId)?.code || slot.loggedGame.homeTeamId}`
-                          : null;
-
-                        return (
-                          <div
-                            key={slot.key}
-                            className={`rounded-lg border p-3 space-y-2 transition-colors ${
-                              isPlaying
-                                ? 'bg-[#161B25] border-orange-500/60'
-                                : 'bg-[#12151C] border-white/8'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="text-xs font-semibold text-white">
-                                  Game {slot.gameNumber}
-                                </span>
-                                {scoreText && (
-                                  <span className="text-[11px] font-mono-num text-slate-300 truncate">
-                                    · {scoreText}
-                                  </span>
-                                )}
-                              </div>
-                              {slot.parsed ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isMultiGameSeries && sortedMultiGameSlots.length > 1 && (
+                          <>
+                            <div className="inline-flex items-center gap-1 bg-[#12151C] border border-white/10 rounded-lg p-0.5 text-[11px]">
+                              <ArrowUpDown className="w-3 h-3 text-slate-400 ml-1.5 mr-0.5" />
+                              {(
+                                [
+                                  { id: 'asc', label: '1→N' },
+                                  { id: 'desc', label: 'Latest' },
+                                  { id: 'high', label: 'High Score' },
+                                ] as const
+                              ).map((opt) => (
                                 <button
+                                  key={opt.id}
                                   type="button"
-                                  onClick={() => setActiveVideoKey(slot.key)}
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium shrink-0 transition-colors ${
-                                    isPlaying
-                                      ? 'bg-orange-600 text-white'
-                                      : 'bg-[#1A1F2B] hover:bg-orange-600/90 text-orange-300 hover:text-white'
+                                  onClick={() => setGameSortOrder(opt.id)}
+                                  className={`px-2 py-1 rounded transition-colors ${
+                                    gameSortOrder === opt.id
+                                      ? 'bg-orange-600 text-white font-medium'
+                                      : 'text-slate-400 hover:text-white'
                                   }`}
                                 >
-                                  <Play className="w-2.5 h-2.5 fill-current" />
-                                  <span>{isPlaying ? 'Playing' : 'Watch'}</span>
+                                  {opt.label}
                                 </button>
-                              ) : (
-                                <span className="text-[11px] text-slate-500 shrink-0">
-                                  No video yet
+                              ))}
+                            </div>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => stepSortedSlot(-1)}
+                                title="Previous game"
+                                className="p-1.5 rounded-lg bg-[#12151C] hover:bg-[#1A202D] border border-white/10 text-slate-300 hover:text-white transition-colors"
+                              >
+                                <ArrowLeft className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => stepSortedSlot(1)}
+                                title="Next game"
+                                className="p-1.5 rounded-lg bg-[#12151C] hover:bg-[#1A202D] border border-white/10 text-slate-300 hover:text-white transition-colors"
+                              >
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                        {!isAdmin && seriesVideos.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => signInAdmin()}
+                            className="px-3 py-1 rounded-lg bg-[#171B24] hover:bg-[#1F2533] border border-white/10 text-[11px] font-medium text-slate-200"
+                          >
+                            Sign in as Admin to attach links
+                          </button>
+                        )}
+                        {activeSlotVideo && (
+                          <a
+                            href={activeSlotVideo.parsed.watchUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-orange-400 hover:text-orange-300"
+                          >
+                            <span>Open on YouTube</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Multi-Game Series Sortable Selector Cards */}
+                    {isMultiGameSeries && (
+                      <div className="space-y-2.5">
+                        {videoStatus && (
+                          <div
+                            className={`text-xs ${
+                              videoStatus.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {videoStatus.text}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {sortedMultiGameSlots.map((slot) => {
+                            const k = String(slot.gameNumber);
+                            const isSelected =
+                              selectedSlotObj?.gameNumber === slot.gameNumber && showBoxScore;
+                            const isSavingThis = savingGameKey === k;
+                            const scoreText = slot.loggedGame
+                              ? `${teamById.get(slot.loggedGame.awayTeamId)?.code || slot.loggedGame.awayTeamId} ${slot.loggedGame.awayScore}–${slot.loggedGame.homeScore} ${teamById.get(slot.loggedGame.homeTeamId)?.code || slot.loggedGame.homeTeamId}`
+                              : null;
+
+                            return (
+                              <div
+                                key={slot.key}
+                                onClick={() => selectGameSlot(slot)}
+                                className={`rounded-lg border p-3 space-y-2 transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-[#161B25] border-orange-500/70'
+                                    : 'bg-[#12151C] border-white/8 hover:border-white/25'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs font-semibold text-white">
+                                        Game {slot.gameNumber}
+                                      </span>
+                                      {slot.boxScoreCount > 0 && (
+                                        <span className="text-[10px] text-amber-400 font-medium">
+                                          · Box Score
+                                        </span>
+                                      )}
+                                    </div>
+                                    {scoreText ? (
+                                      <div className="text-[11px] font-mono-num text-slate-300 truncate">
+                                        {scoreText}
+                                      </div>
+                                    ) : (
+                                      <div className="text-[11px] text-slate-500">
+                                        {slot.loggedGame?.date || 'Click for video & box score'}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      selectGameSlot(slot);
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium shrink-0 transition-colors ${
+                                      isSelected
+                                        ? 'bg-orange-600 text-white'
+                                        : 'bg-[#1A1F2B] hover:bg-orange-600/90 text-orange-300 hover:text-white'
+                                    }`}
+                                  >
+                                    <Play className="w-2.5 h-2.5 fill-current" />
+                                    <span>{isSelected ? 'Viewing' : slot.parsed ? 'Watch' : 'Open'}</span>
+                                  </button>
+                                </div>
+
+                                {isAdmin && (
+                                  <div
+                                    className="flex items-center gap-1.5 pt-1"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <input
+                                      type="url"
+                                      placeholder={`Game ${slot.gameNumber} YouTube URL...`}
+                                      value={gameVideoInputs[k] ?? ''}
+                                      onChange={(e) =>
+                                        setGameVideoInputs((prev) => ({
+                                          ...prev,
+                                          [k]: e.target.value,
+                                        }))
+                                      }
+                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#0D0F14] border border-white/10 text-[11px] text-white focus:outline-none focus:border-orange-500"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={isSavingThis}
+                                      onClick={() => handleSaveGameSlotVideo(slot.gameNumber, false)}
+                                      className="px-2.5 py-1.5 rounded bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-[11px] font-semibold text-white shrink-0"
+                                    >
+                                      {isSavingThis ? '...' : 'Save'}
+                                    </button>
+                                    {slot.parsed && (
+                                      <button
+                                        type="button"
+                                        disabled={isSavingThis}
+                                        onClick={() => handleSaveGameSlotVideo(slot.gameNumber, true)}
+                                        className="px-2 py-1.5 rounded bg-[#1A1E28] hover:bg-[#232938] border border-white/10 text-[11px] text-slate-300 shrink-0"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Single-Game Matchup Trigger */}
+                    {!isMultiGameSeries && (
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {seriesVideos.length > 1 &&
+                            seriesVideos.map((v) => (
+                              <button
+                                key={v.key}
+                                type="button"
+                                onClick={() => {
+                                  setActiveVideoKey(v.key);
+                                  if (v.key.startsWith('game:')) {
+                                    setExpandedGameId(v.key.slice(5));
+                                  }
+                                  setShowBoxScore(true);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                                  activeVideo?.key === v.key && showBoxScore
+                                    ? 'bg-orange-600 text-white'
+                                    : 'bg-[#12151C] border border-white/10 text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>{v.label}</span>
+                              </button>
+                            ))}
+
+                          {seriesVideos.length <= 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowBoxScore((prev) => !prev)}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                                showBoxScore
+                                  ? 'bg-orange-600 text-white'
+                                  : 'bg-[#161B25] hover:bg-orange-600 border border-orange-500/40 text-orange-300 hover:text-white'
+                              }`}
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>
+                                {showBoxScore
+                                  ? 'Hide Video & Box Score'
+                                  : activeSlotVideo
+                                    ? 'Watch Video & View Box Score'
+                                    : 'Open Game Box Score'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        {pairedGame && (
+                          <div className="text-xs font-mono-num text-slate-300">
+                            {teamById.get(pairedGame.awayTeamId)?.code || pairedGame.awayTeamId}{' '}
+                            <span className="font-bold text-white">
+                              {pairedGame.awayScore}–{pairedGame.homeScore}
+                            </span>{' '}
+                            {teamById.get(pairedGame.homeTeamId)?.code || pairedGame.homeTeamId}{' '}
+                            <span className="text-slate-500">· {pairedGame.date}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Active Video + Paired Box Score Viewer (Shown ONLY after clicking a game/video) */}
+                    {showBoxScore && (
+                      <div className="pt-3 border-t border-white/8 space-y-4">
+                        {isMultiGameSeries && selectedSlotObj && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="font-semibold text-white">
+                              Game {selectedSlotObj.gameNumber}
+                              {pairedGame && (
+                                <span className="ml-2 font-mono-num font-normal text-slate-300">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate({
+                                        page: 'teams',
+                                        teamId: pairedGame.awayTeamId,
+                                        seasonId: pairedGame.seasonId,
+                                      })
+                                    }
+                                    className="hover:text-orange-400"
+                                  >
+                                    {teamById.get(pairedGame.awayTeamId)?.code || pairedGame.awayTeamId}
+                                  </button>{' '}
+                                  {pairedGame.awayScore}–{pairedGame.homeScore}{' '}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate({
+                                        page: 'teams',
+                                        teamId: pairedGame.homeTeamId,
+                                        seasonId: pairedGame.seasonId,
+                                      })
+                                    }
+                                    className="hover:text-orange-400"
+                                  >
+                                    {teamById.get(pairedGame.homeTeamId)?.code || pairedGame.homeTeamId}
+                                  </button>{' '}
+                                  · {pairedGame.date}
                                 </span>
                               )}
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => setShowBoxScore(false)}
+                              className="text-[11px] text-slate-400 hover:text-white"
+                            >
+                              Hide Box Score
+                            </button>
+                          </div>
+                        )}
 
-                            {slot.parsed && (
-                              <div className="flex items-center gap-1.5 text-[11px]">
-                                <Link2 className="w-3 h-3 text-orange-400 shrink-0" />
-                                <a
-                                  href={slot.parsed.watchUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-orange-300 hover:text-orange-200 underline underline-offset-2 truncate font-mono-num"
-                                >
-                                  {slot.parsed.watchUrl}
-                                </a>
-                              </div>
-                            )}
+                        {activeSlotVideo && (
+                          <div className="space-y-2.5">
+                            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs">
+                              <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                              <a
+                                href={activeSlotVideo.parsed.watchUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-orange-300 hover:text-orange-200 underline underline-offset-2 truncate font-mono-num"
+                              >
+                                {activeSlotVideo.parsed.watchUrl}
+                              </a>
+                            </div>
+                            <div className="aspect-video w-full max-w-3xl rounded-xl overflow-hidden border border-white/10 bg-black">
+                              <iframe
+                                src={activeSlotVideo.parsed.embedUrl}
+                                title={`${selectedSeries.roundName} YouTube Video`}
+                                className="w-full h-full"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                allowFullScreen
+                              />
+                            </div>
+                          </div>
+                        )}
 
-                            {slot.loggedGame?.notes && (
-                              <div className="text-[11px] text-slate-400">
-                                {slot.loggedGame.notes}
-                              </div>
-                            )}
-
-                            {isAdmin && (
-                              <div className="flex items-center gap-1.5 pt-1">
-                                <input
-                                  type="url"
-                                  placeholder={`Game ${slot.gameNumber} YouTube URL...`}
-                                  value={gameVideoInputs[k] ?? ''}
-                                  onChange={(e) =>
-                                    setGameVideoInputs((prev) => ({
-                                      ...prev,
-                                      [k]: e.target.value,
-                                    }))
-                                  }
-                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#0D0F14] border border-white/10 text-[11px] text-white focus:outline-none focus:border-orange-500"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isSavingThis}
-                                  onClick={() => handleSaveGameSlotVideo(slot.gameNumber, false)}
-                                  className="px-2.5 py-1.5 rounded bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-[11px] font-semibold text-white shrink-0"
-                                >
-                                  {isSavingThis ? '...' : 'Save'}
-                                </button>
-                                {slot.parsed && (
-                                  <button
-                                    type="button"
-                                    disabled={isSavingThis}
-                                    onClick={() => handleSaveGameSlotVideo(slot.gameNumber, true)}
-                                    className="px-2 py-1.5 rounded bg-[#1A1E28] hover:bg-[#232938] border border-white/10 text-[11px] text-slate-300 shrink-0"
-                                  >
-                                    Clear
-                                  </button>
-                                )}
-                              </div>
+                        {/* Game Box Score directly paired with this game & video */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-amber-400">
+                              {isMultiGameSeries && selectedSlotObj
+                                ? `Game ${selectedSlotObj.gameNumber} Box Score`
+                                : 'Game Box Score'}
+                            </span>
+                            {pairedGame && (
+                              <span className="text-[11px] text-slate-400 font-mono-num">
+                                {pairedGameStats.length} player lines
+                              </span>
                             )}
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {!activeVideo && (
-                      <div className="text-xs text-slate-400">
-                        No YouTube link attached to this matchup yet.
+                          {pairedGame ? (
+                            <GameBoxScoreTable game={pairedGame} stats={pairedGameStats} />
+                          ) : (
+                            <div className="px-4 py-5 text-xs text-slate-400 text-center bg-[#12151C] rounded-lg border border-white/6">
+                              No box score uploaded yet for this game. Upload it in{' '}
+                              <button
+                                type="button"
+                                onClick={() => navigate({ page: 'admin' })}
+                                className="text-orange-400 hover:text-orange-300 underline underline-offset-2"
+                              >
+                                Admin → Excel Importer
+                              </button>
+                              .
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
 
-                    {isAdmin && (
+                    {/* Single-game YouTube admin input */}
+                    {!isMultiGameSeries && isAdmin && (
                       <form
                         onSubmit={(e) => handleSaveSeriesVideo(e, false)}
                         className="pt-3 border-t border-white/8 space-y-2"
@@ -1315,54 +1738,9 @@ export const PlayoffsPage: React.FC = () => {
                         )}
                       </form>
                     )}
-                  </>
-                )}
-              </div>
-
-              {/* Logged Series Games (for single-game series or extra logged game scores) */}
-              {!isMultiGameSeries && seriesGames.length > 0 && (
-                <div className="divide-y divide-white/5">
-                  {seriesGames.map((g) => {
-                    const gameVideo = parseYouTubeUrl(g.videoUrl);
-                    return (
-                      <div key={g.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                        <div className="space-y-0.5 min-w-0">
-                          <span className="text-slate-300 font-mono-num">
-                            Game {g.gameNumber ?? '—'} · {g.date}
-                          </span>
-                          {g.notes && <div className="text-[11px] text-slate-400">{g.notes}</div>}
-                          {gameVideo && (
-                            <a
-                              href={gameVideo.watchUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="block text-[11px] text-orange-400 hover:text-orange-300 underline underline-offset-2 truncate font-mono-num"
-                            >
-                              {gameVideo.watchUrl}
-                            </a>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          {gameVideo && (
-                            <button
-                              type="button"
-                              onClick={() => setActiveVideoKey(`game:${g.id}`)}
-                              className="inline-flex items-center gap-1 text-orange-400 hover:text-orange-300 font-medium"
-                            >
-                              <Play className="w-3 h-3" />
-                              <span>Play Video</span>
-                            </button>
-                          )}
-                          <span className="font-mono-num font-semibold text-white">
-                            {teamById.get(g.awayTeamId)?.code || g.awayTeamId} {g.awayScore} – {g.homeScore}{' '}
-                            {teamById.get(g.homeTeamId)?.code || g.homeTeamId}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -1395,11 +1773,22 @@ export const PlayoffsPage: React.FC = () => {
                 {seasonPlayoffPlayerStats.slice(0, 20).map((s) => (
                   <tr
                     key={s.id}
-                    onClick={() => navigate({ page: 'players', playerId: s.playerId })}
+                    onClick={() => navigate({ page: 'players', playerId: s.playerId, tab: 'playoffs' })}
                     className="hover:bg-white/5 cursor-pointer"
                   >
-                    <td className="py-2 pl-4 pr-2 font-sans font-medium text-slate-100">{s.playerName}</td>
-                    <td className="py-2 px-2 font-sans text-slate-400">{s.teamCode || s.teamName}</td>
+                    <td className="py-2 pl-4 pr-2 font-sans font-medium text-slate-100 hover:text-orange-400">{s.playerName}</td>
+                    <td className="py-2 px-2 font-sans text-slate-400">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate({ page: 'teams', teamId: s.teamId, seasonId: s.seasonId });
+                        }}
+                        className="hover:text-orange-400 transition-colors"
+                      >
+                        {s.teamCode || s.teamName}
+                      </button>
+                    </td>
                     <td className="py-2 px-2 text-right font-semibold text-white">{fmtStat(s.ppg)}</td>
                     <td className="py-2 px-2 text-right text-slate-300">{fmtStat(s.rpg)}</td>
                     <td className="py-2 px-2 text-right text-slate-300">{fmtStat(s.apg)}</td>
@@ -1439,13 +1828,29 @@ export const PlayoffsPage: React.FC = () => {
                 {championships.map((c) => {
                   const champLogoTeam = teamById.get(c.championTeamId);
                   const runnerLogoTeam = c.runnerUpTeamId ? teamById.get(c.runnerUpTeamId) : undefined;
+                  const seasonFinals = playoffSeries.find(
+                    (ps) => ps.seasonId === c.seasonId && (ps.conference === 'Finals' || ps.round === 4)
+                  );
                   return (
                     <tr key={c.id} className="hover:bg-white/5">
-                      <td className="py-2.5 pl-4 pr-2 font-medium text-slate-100">{c.seasonLabel}</td>
+                      <td className="py-2.5 pl-4 pr-2 font-medium text-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSeasonId(c.seasonId);
+                            setSelectedSeriesId(seasonFinals?.id ?? null);
+                          }}
+                          className="hover:text-orange-400 transition-colors"
+                        >
+                          {c.seasonLabel}
+                        </button>
+                      </td>
                       <td className="py-2.5 px-2">
                         <button
                           type="button"
-                          onClick={() => navigate({ page: 'teams', teamId: c.championTeamId })}
+                          onClick={() =>
+                            navigate({ page: 'teams', teamId: c.championTeamId, seasonId: c.seasonId })
+                          }
                           className="flex items-center gap-2 font-semibold text-amber-400 hover:text-amber-300"
                         >
                           <TeamLogo team={champLogoTeam} size="xs" />
@@ -1454,16 +1859,62 @@ export const PlayoffsPage: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-2 text-slate-300">
                         {c.runnerUpTeamName ? (
-                          <div className="flex items-center gap-2">
-                            <TeamLogo team={runnerLogoTeam} size="xs" />
-                            <span>{c.runnerUpTeamName}</span>
-                          </div>
+                          c.runnerUpTeamId ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate({ page: 'teams', teamId: c.runnerUpTeamId!, seasonId: c.seasonId })
+                              }
+                              className="flex items-center gap-2 hover:text-orange-400 transition-colors"
+                            >
+                              <TeamLogo team={runnerLogoTeam} size="xs" />
+                              <span>{c.runnerUpTeamName}</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <TeamLogo team={runnerLogoTeam} size="xs" />
+                              <span>{c.runnerUpTeamName}</span>
+                            </div>
+                          )
                         ) : (
                           '—'
                         )}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num text-slate-200">{c.seriesScore || '—'}</td>
-                      <td className="py-2.5 pl-2 pr-4 text-slate-200">{c.finalsMvpPlayerName || '—'}</td>
+                      <td className="py-2.5 px-2 text-right font-mono-num text-slate-200">
+                        {seasonFinals ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSeasonId(c.seasonId);
+                              setSelectedSeriesId(seasonFinals.id);
+                            }}
+                            className="hover:text-orange-400 underline decoration-white/15 underline-offset-2 transition-colors"
+                          >
+                            {c.seriesScore || `${seasonFinals.higherSeedWins ?? 0}–${seasonFinals.lowerSeedWins ?? 0}`}
+                          </button>
+                        ) : (
+                          c.seriesScore || '—'
+                        )}
+                      </td>
+                      <td className="py-2.5 pl-2 pr-4 text-slate-200">
+                        {c.finalsMvpPlayerName ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate({
+                                page: 'players',
+                                playerId: c.finalsMvpPlayerId || slugifyId(c.finalsMvpPlayerName!),
+                                tab: 'playoffs',
+                              })
+                            }
+                            className="hover:text-orange-400 transition-colors text-left font-medium"
+                          >
+                            {c.finalsMvpPlayerName}
+                          </button>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
