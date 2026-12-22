@@ -63,6 +63,8 @@ export const AdminPage: React.FC = () => {
     isAdmin,
     signInAdmin,
     signOutAdmin,
+    authError,
+    signingIn,
     refreshData,
     seasons,
     teams,
@@ -267,12 +269,18 @@ export const AdminPage: React.FC = () => {
             authorized Google administrator account to import workbooks or manage league records.
           </p>
         </div>
+        {authError && (
+          <div className="bg-rose-950/40 border border-rose-500/35 rounded-lg p-3 text-xs text-rose-200 text-left leading-relaxed">
+            {authError}
+          </div>
+        )}
         <button
           type="button"
+          disabled={signingIn}
           onClick={() => signInAdmin()}
-          className="w-full py-2.5 px-4 rounded-lg bg-orange-600 hover:bg-orange-500 text-xs font-semibold text-white transition-colors"
+          className="w-full py-2.5 px-4 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-xs font-semibold text-white transition-colors"
         >
-          Sign In with Google
+          {signingIn ? 'Opening Google Sign-In...' : 'Sign In with Google'}
         </button>
       </div>
     );

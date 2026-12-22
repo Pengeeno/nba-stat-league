@@ -57,6 +57,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     isAdmin,
     user,
     signInAdmin,
+    authError,
+    signingIn,
+    clearAuthError,
   } = useLeague();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -236,14 +239,28 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             ) : (
               <button
                 type="button"
+                disabled={signingIn}
                 onClick={() => (user ? handleNav('admin') : signInAdmin())}
-                className="hidden sm:inline-flex px-3 py-1.5 rounded-lg bg-[#12151C] hover:bg-[#181C26] border border-white/10 text-xs font-medium text-slate-300 transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-lg bg-[#12151C] hover:bg-[#181C26] disabled:opacity-60 border border-white/10 text-xs font-medium text-slate-300 transition-colors whitespace-nowrap shrink-0"
               >
-                {user ? 'Account' : 'Admin Sign In'}
+                {user ? 'Account' : signingIn ? 'Signing in...' : 'Admin Sign In'}
               </button>
             )}
           </div>
         </header>
+
+        {authError && (
+          <div className="mx-4 lg:mx-6 mt-4 bg-rose-950/40 border border-rose-500/35 rounded-lg px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-rose-200">
+            <span>{authError}</span>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              className="text-rose-300 hover:text-white shrink-0 font-medium"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 px-4 lg:px-6 py-6 max-w-[1440px] w-full mx-auto">
           {children}

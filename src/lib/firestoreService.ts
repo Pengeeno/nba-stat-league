@@ -49,12 +49,20 @@ export interface LeagueDataset {
   mediaAssets: MediaAsset[];
 }
 
-async function fetchCollection<T>(colName: string, maxLimit = 1500): Promise<T[]> {
+async function fetchCollection<T>(colName: string, maxLimit = 1500, retried = false): Promise<T[]> {
   try {
     const q = query(collection(db, colName), limit(maxLimit));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as T);
   } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      !retried &&
+      (msg.includes('unavailable') || msg.includes('the client is offline'))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return fetchCollection<T>(colName, maxLimit, true);
+    }
     handleFirestoreError(error, OperationType.LIST, colName);
   }
 }

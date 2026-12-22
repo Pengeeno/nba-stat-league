@@ -29,6 +29,9 @@ interface LeagueContextValue extends LeagueDataset {
   loading: boolean;
   error: string | null;
   authReady: boolean;
+  authError: string | null;
+  signingIn: boolean;
+  clearAuthError: () => void;
   user: User | null;
   isAdmin: boolean;
   route: PageRoute;
@@ -82,6 +85,8 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState<boolean>(false);
   const [user, setUser] = useState<User | null>(null);
   const [route, setRoute] = useState<PageRoute>({ page: 'overview' });
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
@@ -115,6 +120,7 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+      if (firebaseUser) setAuthError(null);
     });
     return unsub;
   }, []);
@@ -142,11 +148,37 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+
   const signInAdmin = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not authorized for Google Sign-In yet. Open the app from its authorized URL or add this domain in Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Sign-in popup was closed before finishing. Please try again.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Network error while contacting Google Sign-In. Check your connection and try again.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
   }, []);
 
   const signOutAdmin = useCallback(async () => {
+    setAuthError(null);
     await signOut(auth);
   }, []);
 
@@ -187,6 +219,9 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
     loading,
     error,
     authReady,
+    authError,
+    signingIn,
+    clearAuthError,
     user,
     isAdmin,
     route,
