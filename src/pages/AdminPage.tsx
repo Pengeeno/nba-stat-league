@@ -291,17 +291,33 @@ export const AdminPage: React.FC = () => {
       <div className="max-w-md mx-auto my-12 bg-[#12151C] border border-white/10 rounded-xl p-6 text-center space-y-4">
         <h2 className="text-lg font-semibold text-white">Access Restricted</h2>
         <p className="text-xs text-slate-400 leading-relaxed">
-          Signed in as <span className="text-slate-200">{user.email}</span>. This account is not authorized
+          Signed in as <span className="text-slate-200">{user.email}</span>
+          {!user.emailVerified ? ' (email not verified)' : ''}. This account is not authorized
           to modify league database records.
         </p>
-        <button
-          type="button"
-          onClick={() => signOutAdmin()}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1A1E28] border border-white/10 text-xs text-slate-200 hover:bg-[#242A38]"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          Sign Out
-        </button>
+        {authError && (
+          <div className="bg-rose-950/40 border border-rose-500/35 rounded-lg p-3 text-xs text-rose-200 text-left leading-relaxed">
+            {authError}
+          </div>
+        )}
+        <div className="flex items-center justify-center gap-2">
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={() => signInAdmin()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-xs font-semibold text-white"
+          >
+            {signingIn ? 'Opening Google Sign-In...' : 'Switch Google Account'}
+          </button>
+          <button
+            type="button"
+            onClick={() => signOutAdmin()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1A1E28] border border-white/10 text-xs text-slate-200 hover:bg-[#242A38]"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
+        </div>
       </div>
     );
   }

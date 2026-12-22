@@ -250,12 +250,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </header>
 
         {authError && (
-          <div className="mx-4 lg:mx-6 mt-4 bg-rose-950/40 border border-rose-500/35 rounded-lg px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-rose-200">
-            <span>{authError}</span>
+          <div className="sticky top-14 z-20 mx-4 lg:mx-6 mt-3 bg-rose-950/95 backdrop-blur-sm border border-rose-500/45 rounded-lg px-4 py-2.5 flex items-start justify-between gap-3 text-xs text-rose-100 shadow-lg">
+            <span className="leading-relaxed break-words">{authError}</span>
             <button
               type="button"
               onClick={clearAuthError}
-              className="text-rose-300 hover:text-white shrink-0 font-medium"
+              className="text-rose-200 hover:text-white shrink-0 font-medium"
             >
               Dismiss
             </button>

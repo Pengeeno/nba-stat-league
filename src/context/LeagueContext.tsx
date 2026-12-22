@@ -117,11 +117,20 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-      if (firebaseUser) setAuthError(null);
-    });
+    const unsub = onAuthStateChanged(
+      auth,
+      (firebaseUser) => {
+        setUser(firebaseUser);
+        setAuthReady(true);
+        if (firebaseUser) setAuthError(null);
+      },
+      (err) => {
+        const code = (err as { code?: string })?.code || 'unknown';
+        console.error('Firebase Auth state error:', code, err);
+        setAuthError(`Authentication service error (${code}): ${err.message}`);
+        setAuthReady(true);
+      }
+    );
     return unsub;
   }, []);
 
@@ -156,21 +165,42 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
+      const code = (err as { code?: string })?.code || 'unknown';
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Google Sign-In failed:', code, err);
+      const host = window.location.hostname || 'this domain';
       if (code === 'auth/popup-blocked') {
         setAuthError(
-          'Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.'
+          `Your browser blocked the Google Sign-In popup (${code}). Allow popups for ${host} or open the app in a new tab and try again.`
         );
       } else if (code === 'auth/unauthorized-domain') {
         setAuthError(
-          `This domain (${window.location.hostname}) is not authorized for Google Sign-In yet. Open the app from its authorized URL or add this domain in Firebase Console → Authentication → Settings → Authorized domains.`
+          `Domain "${host}" is not authorized for Google Sign-In (${code}). Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, or sign in from an authorized URL.`
         );
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError('Sign-in popup was closed before finishing. Please try again.');
+        setAuthError(
+          `Sign-in popup was closed before completing (${code}). Please try again and finish selecting your Google account.`
+        );
       } else if (code === 'auth/network-request-failed') {
-        setAuthError('Network error while contacting Google Sign-In. Check your connection and try again.');
+        setAuthError(
+          `Network error while contacting Google Sign-In (${code}). Check your internet connection or VPN/ad-blocker and try again.`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          `Google Sign-In is currently disabled for this Firebase project (${code}). Enable Google under Firebase Console → Authentication → Sign-in method.`
+        );
+      } else if (code === 'auth/web-storage-unsupported') {
+        setAuthError(
+          `Browser storage/cookies are blocked in this window (${code}). Enable cookies or open the app directly in its own browser tab.`
+        );
+      } else if (code === 'auth/user-disabled') {
+        setAuthError(`This Google account has been disabled in Firebase Authentication (${code}).`);
+      } else if (code === 'auth/internal-error') {
+        setAuthError(
+          `Google Sign-In hit an internal error (${code}). Try opening the app in a standalone tab with third-party cookies allowed for accounts.google.com.`
+        );
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+        setAuthError(`Unable to sign in with Google (${code}): ${msg}`);
       }
     } finally {
       setSigningIn(false);
