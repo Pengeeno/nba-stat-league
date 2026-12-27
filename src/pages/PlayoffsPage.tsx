@@ -14,6 +14,10 @@ import {
 import { useLeague, type PlayoffSeries } from '../context/LeagueContext';
 import { TeamLogo } from '../components/TeamLogo';
 import { GameBoxScoreTable } from '../components/GameBoxScoreTable';
+import {
+  PlayoffGameQuickEditor,
+  PlayoffSeriesQuickEditor,
+} from '../components/PlayoffQuickEditor';
 import { EmptyState } from '../components/UIPrimitives';
 import { getHistoricalSpecForSeason } from '../data/historicalPlayoffs';
 import { slugifyId } from '../data/franchises';
@@ -1276,6 +1280,17 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                 </div>
               </div>
 
+              {isAdmin && (
+                <PlayoffSeriesQuickEditor
+                  series={selectedSeries}
+                  seasonSeries={seasonSeries}
+                  seriesGames={seriesGames}
+                  teamById={teamById}
+                  allTeams={teams}
+                  onRefresh={refreshData}
+                />
+              )}
+
               {/* YouTube Video & Paired Box Score Section */}
               {(() => {
                 // Determine which logged game pairs with the currently active selection
@@ -1646,6 +1661,27 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                               </span>
                             )}
                           </div>
+                          {isAdmin && (
+                            <PlayoffGameQuickEditor
+                              series={selectedSeries}
+                              game={pairedGame}
+                              defaultGameNumber={selectedSlotObj?.gameNumber ?? 1}
+                              seriesGames={seriesGames}
+                              teamById={teamById}
+                              allTeams={teams}
+                              onRefresh={refreshData}
+                              onGameSaved={(gameId, gameNum) => {
+                                setExpandedGameId(gameId);
+                                if (isMultiGameSeries) {
+                                  setActiveGameNumber(gameNum);
+                                  setActiveVideoKey(`game-slot:${gameNum}`);
+                                }
+                              }}
+                              onGameDeleted={() => {
+                                setExpandedGameId(null);
+                              }}
+                            />
+                          )}
                           {pairedGame ? (
                             <GameBoxScoreTable game={pairedGame} stats={pairedGameStats} />
                           ) : (
