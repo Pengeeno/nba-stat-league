@@ -98,6 +98,25 @@ const KNOWN_HEADER_KEYWORDS = new Set([
   'gid',
   'id',
   'series id',
+  'series game',
+  'round',
+  'team a',
+  'team b',
+  'a pts',
+  'b pts',
+  'a score',
+  'b score',
+  'a q1',
+  'a q2',
+  'a q3',
+  'a q4',
+  'a ot',
+  'b q1',
+  'b q2',
+  'b q3',
+  'b q4',
+  'b ot',
+  'winner',
 ]);
 
 function sanitizeDocId(raw: string, maxLen = 140): string {
@@ -183,7 +202,7 @@ function readSheetRowsSmart(sheet: XLSX.WorkSheet, preferRow6 = true): {
       if (cell && cell.v !== undefined && String(cell.v).trim() !== '') {
         hasValue = true;
       }
-      rowObj[h.name.toLowerCase()] = {
+      rowObj[h.name.toLowerCase().replace(/\s+/g, ' ').trim()] = {
         raw: cell?.v ?? null,
         formatted: cell?.w,
         numFmt: typeof cell?.z === 'string' ? cell.z : undefined,
@@ -197,9 +216,23 @@ function readSheetRowsSmart(sheet: XLSX.WorkSheet, preferRow6 = true): {
 
 function getCell(row: SheetRow, ...candidates: string[]): CellEntry | undefined {
   for (const key of candidates) {
-    const found = row[key.toLowerCase()];
+    const low = key.toLowerCase().replace(/\s+/g, ' ').trim();
+    const found = row[low];
     if (found && found.raw !== null && found.raw !== undefined && String(found.raw).trim() !== '') {
       return found;
+    }
+  }
+  // Fallback: match ignoring spaces, underscores, dashes, and punctuation (e.g. "Away_Score", "Team\nScore", "AwayScore")
+  const rowKeys = Object.keys(row);
+  for (const key of candidates) {
+    const stripped = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!stripped) continue;
+    const matchKey = rowKeys.find((rk) => rk.replace(/[^a-z0-9]/g, '') === stripped);
+    if (matchKey) {
+      const found = row[matchKey];
+      if (found && found.raw !== null && found.raw !== undefined && String(found.raw).trim() !== '') {
+        return found;
+      }
     }
   }
   return undefined;
@@ -666,10 +699,10 @@ export async function parseLeagueWorkbook(
 
   // Helper to parse Games sheet
   const parseGamesSheet = (sheet: XLSX.WorkSheet) => {
-    const { rows } = readSheetRowsSmart(sheet, false);
+    const { headers, rows } = readSheetRowsSmart(sheet, true);
     for (const row of rows) {
-      const awayRaw = cleanOptionalString(getCell(row, 'Away Team', 'Away', 'Visitor', 'Team A')?.raw);
-      const homeRaw = cleanOptionalString(getCell(row, 'Home Team', 'Home', 'Team B')?.raw);
+      const awayRaw = cleanOptionalString(getCell(row, 'Away Team', 'Away', 'Visitor', 'Team A', 'Team 1', 'Road Team')?.raw);
+      const homeRaw = cleanOptionalString(getCell(row, 'Home Team', 'Home', 'Team B', 'Team 2')?.raw);
       if (!awayRaw || !homeRaw) continue;
 
       const awayTeam = ensureTeam(awayRaw);
@@ -682,34 +715,74 @@ export async function parseLeagueWorkbook(
       );
       const dateCell = getCell(row, 'Date', 'Game Date');
       const date = normalizeDateCell(dateCell?.raw, dateCell?.formatted);
-      const gameNumber = parseGameNumberCell(getCell(row, 'Game #', 'Game Number', 'G#', 'Game')?.raw);
+      const gameNumber = parseGameNumberCell(
+        getCell(row, 'Game #', 'Game Number', 'Series game', 'Series Game #', 'Series Gm', 'G#', 'Gm #', 'Game')?.raw
+      );
       const resPair = parseScorePairFromResult(getCell(row, 'Score', 'Result', 'Final', 'Final Score')?.raw);
       const rawAwayScore = parseOptionalNumber(
         getCell(
           row,
+          'A PTS',
+          'Team A PTS',
           'Away Score',
           'Score A',
+          'A Score',
+          'A Total',
+          'A Final',
+          'Score 1',
           'Visitor Score',
           'Away PTS',
           'Away Points',
           'Road Score',
           'Team A Score',
-          'Final Away'
+          'Team 1 Score',
+          'Final Away',
+          'Away Final'
         )?.raw
       );
       const rawHomeScore = parseOptionalNumber(
         getCell(
           row,
+          'B PTS',
+          'Team B PTS',
           'Home Score',
           'Score B',
+          'B Score',
+          'B Total',
+          'B Final',
+          'Score 2',
           'Home PTS',
           'Home Points',
           'Team B Score',
-          'Final Home'
+          'Team 2 Score',
+          'Final Home',
+          'Home Final'
         )?.raw
       );
-      const awayScore = clampGameScore(rawAwayScore ?? resPair?.[0] ?? 0);
-      const homeScore = clampGameScore(rawHomeScore ?? resPair?.[1] ?? 0);
+
+      // Clean fallback: sum team quarter columns (A Q1..Q4 + A OT, B Q1..Q4 + B OT) — never player box scores
+      const aQ1 = parseOptionalNumber(getCell(row, 'A Q1', 'Away Q1')?.raw);
+      const aQ2 = parseOptionalNumber(getCell(row, 'A Q2', 'Away Q2')?.raw);
+      const aQ3 = parseOptionalNumber(getCell(row, 'A Q3', 'Away Q3')?.raw);
+      const aQ4 = parseOptionalNumber(getCell(row, 'A Q4', 'Away Q4')?.raw);
+      const aOt = parseOptionalNumber(getCell(row, 'A OT', 'Away OT')?.raw);
+      const bQ1 = parseOptionalNumber(getCell(row, 'B Q1', 'Home Q1')?.raw);
+      const bQ2 = parseOptionalNumber(getCell(row, 'B Q2', 'Home Q2')?.raw);
+      const bQ3 = parseOptionalNumber(getCell(row, 'B Q3', 'Home Q3')?.raw);
+      const bQ4 = parseOptionalNumber(getCell(row, 'B Q4', 'Home Q4')?.raw);
+      const bOt = parseOptionalNumber(getCell(row, 'B OT', 'Home OT')?.raw);
+
+      const hasAQuarters = aQ1 != null || aQ2 != null || aQ3 != null || aQ4 != null;
+      const hasBQuarters = bQ1 != null || bQ2 != null || bQ3 != null || bQ4 != null;
+      const sumAQuarters = hasAQuarters ? (aQ1 ?? 0) + (aQ2 ?? 0) + (aQ3 ?? 0) + (aQ4 ?? 0) + (aOt ?? 0) : null;
+      const sumBQuarters = hasBQuarters ? (bQ1 ?? 0) + (bQ2 ?? 0) + (bQ3 ?? 0) + (bQ4 ?? 0) + (bOt ?? 0) : null;
+
+      const awayScore = clampGameScore(rawAwayScore ?? resPair?.[0] ?? sumAQuarters ?? 0);
+      const homeScore = clampGameScore(rawHomeScore ?? resPair?.[1] ?? sumBQuarters ?? 0);
+      if (awayScore === 0 && homeScore === 0) {
+        const msg = `Games row "${awayRaw} vs ${homeRaw}" had no recognized score (headers found: ${headers.join(', ')}).`;
+        if (!warnings.includes(msg)) warnings.push(msg);
+      }
 
       const explicitId = cleanOptionalString(
         getCell(row, 'Game ID', 'Game_ID', 'GameID', 'GID', 'Game Id', 'ID')?.raw
@@ -734,6 +807,37 @@ export async function parseLeagueWorkbook(
       const rawVideo = cleanOptionalString(getCell(row, 'YouTube URL', 'Video URL', 'Video', 'YouTube')?.raw);
       const parsedVideo = rawVideo ? parseYouTubeUrl(rawVideo) : null;
 
+      // Resolve Winner column if present; note A OT / B OT store overtime POINTS, not period count
+      const winnerRaw = cleanOptionalString(getCell(row, 'Winner', 'Win Team', 'Winning Team')?.raw);
+      let winnerTeamId = homeScore >= awayScore ? homeTeam.id : awayTeam.id;
+      if (winnerRaw) {
+        const wLow = winnerRaw.trim().toLowerCase();
+        const awayMatches =
+          wLow === awayRaw.trim().toLowerCase() ||
+          wLow === awayTeam.code.toLowerCase() ||
+          wLow === awayTeam.name.toLowerCase();
+        const homeMatches =
+          wLow === homeRaw.trim().toLowerCase() ||
+          wLow === homeTeam.code.toLowerCase() ||
+          wLow === homeTeam.name.toLowerCase();
+        if (awayMatches && !homeMatches) {
+          winnerTeamId = awayTeam.id;
+        } else if (homeMatches && !awayMatches) {
+          winnerTeamId = homeTeam.id;
+        } else {
+          const resolvedWinner = resolveFranchiseBranding(winnerRaw);
+          if (resolvedWinner.code.toLowerCase() === awayTeam.code.toLowerCase()) {
+            winnerTeamId = awayTeam.id;
+          } else if (resolvedWinner.code.toLowerCase() === homeTeam.code.toLowerCase()) {
+            winnerTeamId = homeTeam.id;
+          }
+        }
+      }
+
+      const explicitOtPeriods = parseOptionalNumber(getCell(row, 'OT', 'Overtime', 'Overtime Periods')?.raw);
+      const overtimePeriods =
+        explicitOtPeriods != null ? explicitOtPeriods : (aOt ?? 0) > 0 || (bOt ?? 0) > 0 ? 1 : 0;
+
       gamesMap.set(gameId, {
         id: gameId,
         seasonId: season.id,
@@ -746,8 +850,8 @@ export async function parseLeagueWorkbook(
         awayTeamId: awayTeam.id,
         homeScore,
         awayScore,
-        winnerTeamId: homeScore >= awayScore ? homeTeam.id : awayTeam.id,
-        overtimePeriods: parseOptionalNumber(getCell(row, 'OT', 'Overtime', 'Overtime Periods')?.raw) ?? 0,
+        winnerTeamId,
+        overtimePeriods,
         notes: cleanOptionalString(getCell(row, 'Notes', 'Round', 'Note')?.raw)?.slice(0, 300) ?? null,
         videoUrl: parsedVideo?.watchUrl ?? null,
       });
@@ -756,7 +860,7 @@ export async function parseLeagueWorkbook(
 
   // Helper to parse Box Scores sheet (playerGameStats + auto-creates missing Games)
   const parseBoxScoresSheet = (sheet: XLSX.WorkSheet) => {
-    const { rows } = readSheetRowsSmart(sheet, false);
+    const { headers, rows } = readSheetRowsSmart(sheet, true);
     const defaultType = opts.defaultGameType || 'playoff';
 
     // Track provisional games when rows don't have explicit Game IDs
@@ -812,7 +916,9 @@ export async function parseLeagueWorkbook(
         ? normalizeDateCell(dateCell?.raw, dateCell?.formatted)
         : matchedByGameId?.date || normalizeDateCell(dateCell?.raw, dateCell?.formatted);
 
-      const rawGameNumber = parseGameNumberCell(getCell(row, 'Game #', 'Game Number', 'G#', 'Game')?.raw);
+      const rawGameNumber = parseGameNumberCell(
+        getCell(row, 'Game #', 'Game Number', 'Series game', 'Series Game #', 'Series Gm', 'G#', 'Gm #', 'Game')?.raw
+      );
       const gameNumber = rawGameNumber ?? matchedByGameId?.gameNumber ?? null;
 
       // Inherit Opponent from the matched Game ID if the Box Scores row omits Opponent
@@ -1042,7 +1148,7 @@ export async function parseLeagueWorkbook(
         rawAway != null ? Math.max(0, Math.min(300, Math.round(rawAway))) : 0;
 
       if (rawHome == null || rawAway == null) {
-        const msg = `Game "${gameId}" had no actual final score (add Team Score / Opp Score or a Games tab row). Saved as 0–0 instead of summing player points.`;
+        const msg = `Game "${gameId}" had no recognized final score (Box Scores headers: ${headers.join(', ')}). Saved as 0–0 instead of summing player points.`;
         if (!warnings.includes(msg)) warnings.push(msg);
       }
 
