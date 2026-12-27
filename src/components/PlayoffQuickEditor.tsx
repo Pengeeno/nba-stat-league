@@ -280,6 +280,7 @@ export const PlayoffSeriesQuickEditor: React.FC<SeriesQuickEditorProps> = ({
     let hWins = 0;
     let lWins = 0;
     for (const g of seriesGames) {
+      if (g.awayScore === 0 && g.homeScore === 0) continue;
       if (g.winnerTeamId === series.higherSeedTeamId) hWins++;
       else if (g.winnerTeamId === series.lowerSeedTeamId) lWins++;
     }
@@ -715,6 +716,7 @@ export const PlayoffGameQuickEditor: React.FC<GameQuickEditorProps> = ({
         let hWins = 0;
         let lWins = 0;
         for (const g of merged) {
+          if (g.awayScore === 0 && g.homeScore === 0) continue;
           if (g.winnerTeamId === series.higherSeedTeamId) hWins++;
           else if (g.winnerTeamId === series.lowerSeedTeamId) lWins++;
         }
@@ -968,3 +970,255 @@ export const PlayoffGameQuickEditor: React.FC<GameQuickEditorProps> = ({
     </div>
   );
 };
+
+interface BulkScoreEditorProps {
+  games: Game[];
+  seasonSeries: PlayoffSeries[];
+  teamById: Map<string, Team>;
+  onRefresh: () => Promise<void>;
+  onClose: () => void;
+}
+
+export const PlayoffBulkScoreEditor: React.FC<BulkScoreEditorProps> = ({
+  games,
+  seasonSeries,
+  teamById,
+  onRefresh,
+  onClose,
+}) => {
+  const [drafts, setDrafts] = useState<Record<string, { away: string; home: string }>>({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    const init: Record<string, { away: string; home: string }> = {};
+    for (const g of games) {
+      init[g.id] = {
+        away: g.awayScore > 0 || g.homeScore > 0 ? String(g.awayScore) : '',
+        home: g.awayScore > 0 || g.homeScore > 0 ? String(g.homeScore) : '',
+      };
+    }
+    setDrafts(init);
+    setMsg(null);
+  }, [games]);
+
+  const sortedGames = [...games].sort(
+    (a, b) => (a.date || '').localeCompare(b.date || '') || (a.gameNumber ?? 99) - (b.gameNumber ?? 99) || a.id.localeCompare(b.id)
+  );
+
+  const handleSaveAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ops: BatchWriteOp[] = [];
+    const touchedSeriesIds = new Set<string>();
+    const updatedGamesById = new Map<string, Game>();
+
+    for (const g of sortedGames) {
+      const d = drafts[g.id];
+      if (!d) continue;
+      if (d.away.trim() === '' && d.home.trim() === '') continue;
+      const awayScore = Number(d.away);
+      const homeScore = Number(d.home);
+      if (
+        !Number.isFinite(awayScore) ||
+        !Number.isFinite(homeScore) ||
+        awayScore < 0 ||
+        homeScore < 0 ||
+        awayScore > 300 ||
+        homeScore > 300
+      ) {
+        setMsg({ type: 'err', text: `Invalid score for ${g.id}. Enter numbers between 0 and 300.` });
+        return;
+      }
+      if (awayScore === homeScore) {
+        setMsg({ type: 'err', text: `Game ${g.id} cannot be tied (${awayScore}–${homeScore}).` });
+        return;
+      }
+      if (awayScore === g.awayScore && homeScore === g.homeScore) continue;
+
+      const updated: Game = {
+        ...g,
+        awayScore: Math.round(awayScore),
+        homeScore: Math.round(homeScore),
+        winnerTeamId: homeScore > awayScore ? g.homeTeamId : g.awayTeamId,
+      };
+      ops.push({ collection: 'games', id: g.id, data: { ...updated } });
+      updatedGamesById.set(g.id, updated);
+      if (g.seriesId) touchedSeriesIds.add(g.seriesId);
+    }
+
+    if (ops.length === 0) {
+      setMsg({ type: 'ok', text: 'No score changes to save.' });
+      return;
+    }
+
+    // Re-sync affected Best-of-7 / series records from updated actual game winners
+    for (const sid of touchedSeriesIds) {
+      const ser = seasonSeries.find((s) => s.id === sid);
+      if (!ser || !ser.higherSeedTeamId || !ser.lowerSeedTeamId) continue;
+      const serGames = sortedGames
+        .filter((g) => g.seriesId === sid)
+        .map((g) => updatedGamesById.get(g.id) ?? g);
+      let hWins = 0;
+      let lWins = 0;
+      for (const g of serGames) {
+        if (g.awayScore === 0 && g.homeScore === 0) continue;
+        if (g.winnerTeamId === ser.higherSeedTeamId) hWins++;
+        else if (g.winnerTeamId === ser.lowerSeedTeamId) lWins++;
+      }
+      const winsNeeded = Math.ceil(ser.bestOf / 2);
+      const nextStatus: PlayoffSeries['status'] =
+        hWins >= winsNeeded || lWins >= winsNeeded
+          ? 'completed'
+          : hWins > 0 || lWins > 0
+            ? 'in_progress'
+            : 'scheduled';
+      const nextWinner =
+        hWins >= winsNeeded
+          ? ser.higherSeedTeamId
+          : lWins >= winsNeeded
+            ? ser.lowerSeedTeamId
+            : null;
+      ops.push({
+        collection: 'playoffSeries',
+        id: ser.id,
+        data: {
+          ...toSeriesPayload({
+            ...ser,
+            higherSeedWins: hWins,
+            lowerSeedWins: lWins,
+            winnerTeamId: nextWinner,
+            status: nextStatus,
+          }),
+        },
+      });
+    }
+
+    setBusy(true);
+    setMsg(null);
+    try {
+      await commitBatchOperations(ops);
+      await onRefresh();
+      setMsg({ type: 'ok', text: `Saved ${updatedGamesById.size} actual game score(s).` });
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save game scores.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSaveAll}
+      className="bg-[#12151C] border border-orange-500/35 rounded-xl p-4 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-white">Edit All Playoff Game Scores</h3>
+          <p className="text-[11px] text-slate-400">
+            Enter the actual final score for each game (overrides any old added-up player points).
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-lg bg-[#1A1E28] border border-white/10 text-xs text-slate-300 hover:text-white"
+          >
+            Close
+          </button>
+          <button
+            type="submit"
+            disabled={busy}
+            className="px-4 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-xs font-semibold text-white"
+          >
+            {busy ? 'Saving...' : 'Save All Scores'}
+          </button>
+        </div>
+      </div>
+
+      {msg && (
+        <div className={`text-xs ${msg.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'}`}>
+          {msg.text}
+        </div>
+      )}
+
+      {sortedGames.length === 0 ? (
+        <div className="text-xs text-slate-500 py-4 text-center">
+          No playoff games logged for this season yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-white/8 text-slate-400 text-[11px]">
+                <th className="py-2 pr-3 text-left font-medium">Game ID</th>
+                <th className="py-2 px-2 text-left font-medium">Date</th>
+                <th className="py-2 px-2 text-left font-medium">Away</th>
+                <th className="py-2 px-2 text-right font-medium">Away Score</th>
+                <th className="py-2 px-2 text-center font-medium">vs</th>
+                <th className="py-2 px-2 text-left font-medium">Home Score</th>
+                <th className="py-2 pl-2 text-left font-medium">Home</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {sortedGames.map((g) => {
+                const away = teamById.get(g.awayTeamId)?.code || g.awayTeamId;
+                const home = teamById.get(g.homeTeamId)?.code || g.homeTeamId;
+                const d = drafts[g.id] ?? { away: '', home: '' };
+                return (
+                  <tr key={g.id} className="hover:bg-white/[0.02]">
+                    <td className="py-2 pr-3 font-mono-num text-[11px] text-slate-300 whitespace-nowrap">
+                      {g.id}
+                      {g.gameNumber != null && (
+                        <span className="ml-1.5 text-amber-400">G{g.gameNumber}</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 font-mono-num text-[11px] text-slate-400 whitespace-nowrap">
+                      {g.date}
+                    </td>
+                    <td className="py-2 px-2 font-semibold text-white whitespace-nowrap">{away}</td>
+                    <td className="py-2 px-2 text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        max={300}
+                        value={d.away}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [g.id]: { ...d, away: e.target.value },
+                          }))
+                        }
+                        placeholder="—"
+                        className="w-20 px-2 py-1 rounded bg-[#0D0F14] border border-white/15 text-right font-mono-num text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </td>
+                    <td className="py-2 px-2 text-center text-slate-500">@</td>
+                    <td className="py-2 px-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={300}
+                        value={d.home}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [g.id]: { ...d, home: e.target.value },
+                          }))
+                        }
+                        placeholder="—"
+                        className="w-20 px-2 py-1 rounded bg-[#0D0F14] border border-white/15 text-right font-mono-num text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </td>
+                    <td className="py-2 pl-2 font-semibold text-white whitespace-nowrap">{home}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </form>
+  );
+};
+

@@ -51,7 +51,7 @@ export const GameBoxScoreTable: React.FC<GameBoxScoreTableProps> = ({ game, stat
               <span>{sec.team?.name || sec.teamId}</span>
             </button>
             <span className="font-mono-num text-xs font-bold text-slate-200">
-              {sec.score} PTS
+              {game.awayScore > 0 || game.homeScore > 0 ? `${sec.score} PTS` : 'Score TBD'}
             </span>
           </div>
           <div className="overflow-x-auto">

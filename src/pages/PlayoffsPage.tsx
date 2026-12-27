@@ -15,6 +15,7 @@ import { useLeague, type PlayoffSeries } from '../context/LeagueContext';
 import { TeamLogo } from '../components/TeamLogo';
 import { GameBoxScoreTable } from '../components/GameBoxScoreTable';
 import {
+  PlayoffBulkScoreEditor,
   PlayoffGameQuickEditor,
   PlayoffSeriesQuickEditor,
 } from '../components/PlayoffQuickEditor';
@@ -78,6 +79,7 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
   const [gameVideoInputs, setGameVideoInputs] = useState<Record<string, string>>({});
   const [savingVideo, setSavingVideo] = useState(false);
   const [savingGameKey, setSavingGameKey] = useState<string | null>(null);
+  const [bulkScoresOpen, setBulkScoresOpen] = useState(false);
   const [videoStatus, setVideoStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const inspectorRef = useRef<HTMLDivElement | null>(null);
 
@@ -256,7 +258,10 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
           if (slot.loggedGame) {
             const awayCode = teamById.get(slot.loggedGame.awayTeamId)?.code || slot.loggedGame.awayTeamId;
             const homeCode = teamById.get(slot.loggedGame.homeTeamId)?.code || slot.loggedGame.homeTeamId;
-            label = `Game ${slot.gameNumber} (${awayCode} ${slot.loggedGame.awayScore}–${slot.loggedGame.homeScore} ${homeCode})`;
+            const hasScore = slot.loggedGame.awayScore > 0 || slot.loggedGame.homeScore > 0;
+            label = hasScore
+              ? `Game ${slot.gameNumber} (${awayCode} ${slot.loggedGame.awayScore}–${slot.loggedGame.homeScore} ${homeCode})`
+              : `Game ${slot.gameNumber} (${awayCode} vs ${homeCode})`;
           }
           items.push({
             key: slot.key,
@@ -289,9 +294,12 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
       if (gameParsed) {
         const awayCode = teamById.get(g.awayTeamId)?.code || g.awayTeamId;
         const homeCode = teamById.get(g.homeTeamId)?.code || g.homeTeamId;
+        const hasScore = g.awayScore > 0 || g.homeScore > 0;
         items.push({
           key: `game:${g.id}`,
-          label: `Game ${g.gameNumber ?? '—'} (${awayCode} ${g.awayScore}–${g.homeScore} ${homeCode})`,
+          label: hasScore
+            ? `Game ${g.gameNumber ?? '—'} (${awayCode} ${g.awayScore}–${g.homeScore} ${homeCode})`
+            : `Game ${g.gameNumber ?? '—'} (${awayCode} vs ${homeCode})`,
           parsed: gameParsed,
         });
       }
@@ -725,6 +733,19 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                 ))}
               </div>
             )}
+            {isAdmin && seasonPlayoffGames.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBulkScoresOpen((prev) => !prev)}
+                className={`px-4 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors ${
+                  bulkScoresOpen
+                    ? 'bg-orange-600 border-orange-500 text-white'
+                    : 'bg-[#141821] hover:bg-[#1E2432] border-orange-500/40 text-orange-300'
+                }`}
+              >
+                {bulkScoresOpen ? 'Close Score Editor' : 'Fix All Game Scores'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigate({ page: 'admin' })}
@@ -735,6 +756,16 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
           </div>
         </div>
       </div>
+
+      {isAdmin && bulkScoresOpen && (
+        <PlayoffBulkScoreEditor
+          games={seasonPlayoffGames}
+          seasonSeries={seasonSeries}
+          teamById={teamById}
+          onRefresh={refreshData}
+          onClose={() => setBulkScoresOpen(false)}
+        />
+      )}
 
       {/* Champion & Key Takeaways Banner */}
       {activeChamp && (
@@ -1440,7 +1471,9 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                               selectedSlotObj?.gameNumber === slot.gameNumber && showBoxScore;
                             const isSavingThis = savingGameKey === k;
                             const scoreText = slot.loggedGame
-                              ? `${teamById.get(slot.loggedGame.awayTeamId)?.code || slot.loggedGame.awayTeamId} ${slot.loggedGame.awayScore}–${slot.loggedGame.homeScore} ${teamById.get(slot.loggedGame.homeTeamId)?.code || slot.loggedGame.homeTeamId}`
+                              ? slot.loggedGame.awayScore > 0 || slot.loggedGame.homeScore > 0
+                                ? `${teamById.get(slot.loggedGame.awayTeamId)?.code || slot.loggedGame.awayTeamId} ${slot.loggedGame.awayScore}–${slot.loggedGame.homeScore} ${teamById.get(slot.loggedGame.homeTeamId)?.code || slot.loggedGame.homeTeamId}`
+                                : `${teamById.get(slot.loggedGame.awayTeamId)?.code || slot.loggedGame.awayTeamId} vs ${teamById.get(slot.loggedGame.homeTeamId)?.code || slot.loggedGame.homeTeamId} · Score TBD`
                               : null;
 
                             return (
@@ -1588,7 +1621,9 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                           <div className="text-xs font-mono-num text-slate-300">
                             {teamById.get(pairedGame.awayTeamId)?.code || pairedGame.awayTeamId}{' '}
                             <span className="font-bold text-white">
-                              {pairedGame.awayScore}–{pairedGame.homeScore}
+                              {pairedGame.awayScore > 0 || pairedGame.homeScore > 0
+                                ? `${pairedGame.awayScore}–${pairedGame.homeScore}`
+                                : 'Score TBD'}
                             </span>{' '}
                             {teamById.get(pairedGame.homeTeamId)?.code || pairedGame.homeTeamId}{' '}
                             <span className="text-slate-500">· {pairedGame.date}</span>
@@ -1619,7 +1654,9 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                                   >
                                     {teamById.get(pairedGame.awayTeamId)?.code || pairedGame.awayTeamId}
                                   </button>{' '}
-                                  {pairedGame.awayScore}–{pairedGame.homeScore}{' '}
+                                  {pairedGame.awayScore > 0 || pairedGame.homeScore > 0
+                                    ? `${pairedGame.awayScore}–${pairedGame.homeScore}`
+                                    : 'Score TBD'}{' '}
                                   <button
                                     type="button"
                                     onClick={() =>

@@ -593,11 +593,25 @@ export async function parseLeagueWorkbook(
       const gameNumber = parseGameNumberCell(getCell(row, 'Game #', 'Game Number', 'G#', 'Game')?.raw);
       const awayScore = Math.max(
         0,
-        Math.min(300, Math.round(parseOptionalNumber(getCell(row, 'Away Score', 'Score A', 'Visitor Score')?.raw) ?? 0))
+        Math.min(
+          300,
+          Math.round(
+            parseOptionalNumber(
+              getCell(row, 'Away Score', 'Score A', 'Visitor Score', 'Away PTS', 'Team A Score', 'Final Away')?.raw
+            ) ?? 0
+          )
+        )
       );
       const homeScore = Math.max(
         0,
-        Math.min(300, Math.round(parseOptionalNumber(getCell(row, 'Home Score', 'Score B')?.raw) ?? 0))
+        Math.min(
+          300,
+          Math.round(
+            parseOptionalNumber(
+              getCell(row, 'Home Score', 'Score B', 'Home PTS', 'Team B Score', 'Final Home')?.raw
+            ) ?? 0
+          )
+        )
       );
 
       const explicitId = cleanOptionalString(
@@ -808,23 +822,54 @@ export async function parseLeagueWorkbook(
         plusMinus: parseOptionalNumber(getCell(row, '+/-', 'Plus/Minus', 'PM', 'PlusMinus')?.raw),
       });
 
-      // Ensure parent Game record exists (or backfill missing seriesId/gameNumber on an existing DB game)
+      // Ensure parent Game record exists (or backfill missing seriesId/gameNumber or explicit scores on an existing DB game)
       const existingDbGame = existingGames.find((g) => g.id === gameId);
+      const rowTmScore = parseOptionalNumber(
+        getCell(row, 'Team Score', 'Tm Score', 'PF Score', 'Team PTS', 'Actual Score', 'Final Score')?.raw
+      );
+      const rowOpScore = parseOptionalNumber(
+        getCell(row, 'Opp Score', 'Opponent Score', 'PA Score', 'Opp PTS')?.raw
+      );
       if (existingDbGame) {
-        if (gameType === 'playoff' && oppTeam && (!existingDbGame.seriesId || (gameNumber != null && existingDbGame.gameNumber == null))) {
+        const needsMeta =
+          gameType === 'playoff' &&
+          oppTeam &&
+          (!existingDbGame.seriesId || (gameNumber != null && existingDbGame.gameNumber == null));
+        const hasExplicitScore = rowTmScore != null || rowOpScore != null;
+        if (needsMeta || hasExplicitScore) {
+          const prev = gamesMap.get(gameId) ?? { ...existingDbGame };
           const explicitSeriesId = cleanOptionalString(getCell(row, 'Series ID')?.raw);
           const matchedSeries =
-            existingDbGame.seriesId ||
-            explicitSeriesId ||
-            findSeriesForTeams(season.id, team.id, oppTeam.id)?.id ||
-            null;
-          if (matchedSeries !== existingDbGame.seriesId || (gameNumber != null && existingDbGame.gameNumber == null)) {
-            gamesMap.set(gameId, {
-              ...existingDbGame,
-              seriesId: matchedSeries,
-              gameNumber: existingDbGame.gameNumber ?? gameNumber,
-            });
-          }
+            prev.seriesId ||
+            (gameType === 'playoff' && oppTeam
+              ? explicitSeriesId || findSeriesForTeams(season.id, team.id, oppTeam.id)?.id || null
+              : null);
+          const nextHomeScore =
+            rowTmScore != null && team.id === prev.homeTeamId
+              ? Math.max(0, Math.min(300, Math.round(rowTmScore)))
+              : rowOpScore != null && oppTeam?.id === prev.homeTeamId
+                ? Math.max(0, Math.min(300, Math.round(rowOpScore)))
+                : prev.homeScore;
+          const nextAwayScore =
+            rowTmScore != null && team.id === prev.awayTeamId
+              ? Math.max(0, Math.min(300, Math.round(rowTmScore)))
+              : rowOpScore != null && oppTeam?.id === prev.awayTeamId
+                ? Math.max(0, Math.min(300, Math.round(rowOpScore)))
+                : prev.awayScore;
+          const nextWinner =
+            nextHomeScore > 0 || nextAwayScore > 0
+              ? nextHomeScore >= nextAwayScore
+                ? prev.homeTeamId
+                : prev.awayTeamId
+              : prev.winnerTeamId;
+          gamesMap.set(gameId, {
+            ...prev,
+            seriesId: matchedSeries,
+            gameNumber: prev.gameNumber ?? gameNumber,
+            homeScore: nextHomeScore,
+            awayScore: nextAwayScore,
+            winnerTeamId: nextWinner,
+          });
         }
       } else if (!gamesMap.has(gameId)) {
         let entry = autoGameMeta.get(gameId);
@@ -881,8 +926,12 @@ export async function parseLeagueWorkbook(
 
         entry.pointsByTeam.set(team.id, (entry.pointsByTeam.get(team.id) ?? 0) + pts);
 
-        const tmScore = parseOptionalNumber(getCell(row, 'Team Score', 'Tm Score', 'PF Score')?.raw);
-        const opScore = parseOptionalNumber(getCell(row, 'Opp Score', 'Opponent Score', 'PA Score')?.raw);
+        const tmScore = parseOptionalNumber(
+          getCell(row, 'Team Score', 'Tm Score', 'PF Score', 'Team PTS', 'Actual Score', 'Final Score')?.raw
+        );
+        const opScore = parseOptionalNumber(
+          getCell(row, 'Opp Score', 'Opponent Score', 'PA Score', 'Opp PTS')?.raw
+        );
         const pairFromRes = parseScorePairFromResult(getCell(row, 'Result', 'Score')?.raw);
         if (tmScore != null) entry.explicitScores.set(team.id, tmScore);
         if (opScore != null && oppTeam) entry.explicitScores.set(oppTeam.id, opScore);
@@ -900,24 +949,33 @@ export async function parseLeagueWorkbook(
       }
     }
 
-    // Finalize auto-created Games using explicit scores or summed player points
+    // Finalize auto-created Games using ONLY explicit actual scores (never silently summing player PTS)
     // and backfill opponentTeamId on box score lines when both teams were discovered via Game ID
     for (const [gameId, entry] of autoGameMeta.entries()) {
-      const { game, pointsByTeam, explicitScores } = entry;
+      const { game, explicitScores } = entry;
       if (game.gameType === 'playoff' && !game.seriesId && game.homeTeamId !== game.awayTeamId) {
         game.seriesId = findSeriesForTeams(game.seasonId, game.homeTeamId, game.awayTeamId)?.id || null;
       }
-      const homeScore = Math.max(
-        0,
-        Math.min(300, Math.round(explicitScores.get(game.homeTeamId) ?? pointsByTeam.get(game.homeTeamId) ?? 0))
-      );
-      const awayScore = Math.max(
-        0,
-        Math.min(300, Math.round(explicitScores.get(game.awayTeamId) ?? pointsByTeam.get(game.awayTeamId) ?? 0))
-      );
+      const rawHome = explicitScores.get(game.homeTeamId);
+      const rawAway = explicitScores.get(game.awayTeamId);
+      const homeScore =
+        rawHome != null ? Math.max(0, Math.min(300, Math.round(rawHome))) : 0;
+      const awayScore =
+        rawAway != null ? Math.max(0, Math.min(300, Math.round(rawAway))) : 0;
+
+      if (rawHome == null || rawAway == null) {
+        const msg = `Game "${gameId}" had no actual final score (add Team Score / Opp Score or a Games tab row). Saved as 0–0 instead of summing player points.`;
+        if (!warnings.includes(msg)) warnings.push(msg);
+      }
+
       game.homeScore = homeScore;
       game.awayScore = awayScore;
-      game.winnerTeamId = homeScore >= awayScore ? game.homeTeamId : game.awayTeamId;
+      game.winnerTeamId =
+        homeScore > 0 || awayScore > 0
+          ? homeScore >= awayScore
+            ? game.homeTeamId
+            : game.awayTeamId
+          : game.homeTeamId;
       gamesMap.set(gameId, game);
 
       if (game.homeTeamId !== game.awayTeamId) {
