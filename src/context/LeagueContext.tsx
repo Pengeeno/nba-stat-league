@@ -3,6 +3,7 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import { auth, googleProvider, PRIMARY_ADMIN_EMAIL } from '../lib/firebase';
 import { loadLeagueDataset, type LeagueDataset } from '../lib/firestoreService';
 import { applyHistoricalPlayoffsFallback } from '../data/historicalPlayoffs';
+import { applyPlayoffs2026Fallback } from '../data/playoffs2026_27';
 import { applyStandings2026Fallback } from '../data/standings2026_27';
 import { applyAwards2026Fallback } from '../data/awards2026_27';
 import type {
@@ -77,8 +78,10 @@ export function LeagueProvider({ children }: { children: React.ReactNode }) {
   const [rawDataset, setRawDataset] = useState<LeagueDataset>(emptyDataset);
   const dataset = useMemo(
     () =>
-      applyAwards2026Fallback(
-        applyStandings2026Fallback(applyHistoricalPlayoffsFallback(rawDataset))
+      applyPlayoffs2026Fallback(
+        applyAwards2026Fallback(
+          applyStandings2026Fallback(applyHistoricalPlayoffsFallback(rawDataset))
+        )
       ),
     [rawDataset]
   );

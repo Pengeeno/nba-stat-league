@@ -1331,8 +1331,8 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                         <Video className="w-3.5 h-3.5 text-orange-400" />
                         <span>
                           {isMultiGameSeries
-                            ? `Series Games, Videos & Box Scores · Games 1–${gamesLasted}`
-                            : 'Game Video & Box Score'}
+                            ? `Series Games, Box Scores & Videos · Games 1–${gamesLasted}`
+                            : 'Game Box Score & Video'}
                         </span>
                       </div>
 
@@ -1561,9 +1561,9 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                               <Play className="w-3 h-3 fill-current" />
                               <span>
                                 {showBoxScore
-                                  ? 'Hide Video & Box Score'
+                                  ? 'Hide Box Score & Video'
                                   : activeSlotVideo
-                                    ? 'Watch Video & View Box Score'
+                                    ? 'View Box Score & Video'
                                     : 'Open Game Box Score'}
                               </span>
                             </button>
@@ -1632,31 +1632,6 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                           </div>
                         )}
 
-                        {activeSlotVideo && (
-                          <div className="space-y-2.5">
-                            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs">
-                              <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                              <a
-                                href={activeSlotVideo.parsed.watchUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-orange-300 hover:text-orange-200 underline underline-offset-2 truncate font-mono-num"
-                              >
-                                {activeSlotVideo.parsed.watchUrl}
-                              </a>
-                            </div>
-                            <div className="aspect-video w-full max-w-3xl rounded-xl overflow-hidden border border-white/10 bg-black">
-                              <iframe
-                                src={activeSlotVideo.parsed.embedUrl}
-                                title={`${selectedSeries.roundName} YouTube Video`}
-                                className="w-full h-full"
-                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                allowFullScreen
-                              />
-                            </div>
-                          </div>
-                        )}
-
                         {/* Game Box Score directly paired with this game & video */}
                         <div className="space-y-2">
                           <div className="flex items-center justify-between text-xs">
@@ -1687,6 +1662,39 @@ export const PlayoffsPage: React.FC<PlayoffsPageProps> = ({
                             </div>
                           )}
                         </div>
+
+                        {activeSlotVideo && (
+                          <div className="space-y-2.5 pt-2 border-t border-white/8">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                              <Video className="w-3.5 h-3.5 text-orange-400" />
+                              <span>
+                                {isMultiGameSeries && selectedSlotObj
+                                  ? `Game ${selectedSlotObj.gameNumber} Video`
+                                  : 'Game Video'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs">
+                              <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                              <a
+                                href={activeSlotVideo.parsed.watchUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-orange-300 hover:text-orange-200 underline underline-offset-2 truncate font-mono-num"
+                              >
+                                {activeSlotVideo.parsed.watchUrl}
+                              </a>
+                            </div>
+                            <div className="aspect-video w-full max-w-3xl rounded-xl overflow-hidden border border-white/10 bg-black">
+                              <iframe
+                                src={activeSlotVideo.parsed.embedUrl}
+                                title={`${selectedSeries.roundName} YouTube Video`}
+                                className="w-full h-full"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                allowFullScreen
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 

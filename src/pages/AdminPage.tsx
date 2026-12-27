@@ -38,6 +38,10 @@ import {
   getMissingHistoricalPlayoffSeasonLabels,
 } from '../data/historicalPlayoffs';
 import {
+  build2026PlayoffsBatchOps,
+  is2026PlayoffsMissingInFirestore,
+} from '../data/playoffs2026_27';
+import {
   build2026StandingsBatchOps,
   is2026StandingsMissingInFirestore,
 } from '../data/standings2026_27';
@@ -226,12 +230,17 @@ export const AdminPage: React.FC = () => {
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [addingPresetTeam, setAddingPresetTeam] = useState<string | null>(null);
   const [syncingPlayoffs, setSyncingPlayoffs] = useState(false);
+  const [syncingPlayoffs2026, setSyncingPlayoffs2026] = useState(false);
   const [syncingStandings2026, setSyncingStandings2026] = useState(false);
   const [syncingAwards2026, setSyncingAwards2026] = useState(false);
 
   const duplicatePlans = useMemo(() => detectDuplicateTeamGroups(teams), [teams]);
   const missingHistoricalPlayoffs = useMemo(
     () => getMissingHistoricalPlayoffSeasonLabels(firestoreDataset),
+    [firestoreDataset]
+  );
+  const missing2026Playoffs = useMemo(
+    () => is2026PlayoffsMissingInFirestore(firestoreDataset),
     [firestoreDataset]
   );
   const missing2026Standings = useMemo(
@@ -804,6 +813,24 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const handleSync2026Playoffs = async () => {
+    setSyncingPlayoffs2026(true);
+    setStatusMsg(null);
+    try {
+      const ops = build2026PlayoffsBatchOps(firestoreDataset);
+      await commitBatchOperations(ops);
+      await refreshData();
+      notify(
+        'ok',
+        `Saved 2026–27 playoff bracket to Firestore (${ops.length} database records). Existing results and video links were preserved.`
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Failed to save 2026–27 playoff bracket');
+    } finally {
+      setSyncingPlayoffs2026(false);
+    }
+  };
+
   const handleSync2026Standings = async () => {
     setSyncingStandings2026(true);
     setStatusMsg(null);
@@ -1370,6 +1397,29 @@ export const AdminPage: React.FC = () => {
           >
             <Trophy className="w-3.5 h-3.5" />
             {syncingPlayoffs ? 'Saving Playoffs...' : 'Save Playoff Brackets to Firestore'}
+          </button>
+        </div>
+      )}
+
+      {missing2026Playoffs && (
+        <div className="bg-[#12151C] border border-orange-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-white flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-orange-400" />
+              <span>Save 2026–27 Playoff Bracket to Database</span>
+            </div>
+            <p className="text-xs text-slate-400">
+              Commits all 15 2026–27 playoff series (West Finals SAS vs LAL, East Semifinal DET vs CHA, and East Finals CHI vs TBD) while preserving any existing videos or series updates.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncingPlayoffs2026}
+            onClick={handleSync2026Playoffs}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors shrink-0"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            {syncingPlayoffs2026 ? 'Saving Bracket...' : 'Save 2026–27 Bracket'}
           </button>
         </div>
       )}
@@ -2139,6 +2189,30 @@ export const AdminPage: React.FC = () => {
                 : missingHistoricalPlayoffs.length > 0
                   ? 'Commit 2024–26 Playoffs to Firestore'
                   : 'Re-Sync 2024–26 Playoffs'}
+            </button>
+          </div>
+
+          <div className="bg-[#12151C] border border-orange-500/25 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-orange-400" />
+                <span>2026–27 Playoff Bracket</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Single-elimination First Round & Semifinals, Best-of-7 Conference Finals (SAS vs LAL, CHI vs TBD), and Finals. Preserves existing game results and videos.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={syncingPlayoffs2026}
+              onClick={handleSync2026Playoffs}
+              className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors shrink-0"
+            >
+              {syncingPlayoffs2026
+                ? 'Syncing...'
+                : missing2026Playoffs
+                  ? 'Save 2026–27 Bracket to Firestore'
+                  : 'Re-Sync 2026–27 Bracket'}
             </button>
           </div>
 
